@@ -1289,6 +1289,13 @@ $Header = @'
 
 
       // Input Info modal
+      // Review progress counters toggle the matching status filter (checkboxes in the Status card)
+      const toggleStatusFilter = id => { const cb = document.getElementById(id); if (cb) cb.click(); };
+      const reviewedBtn = document.getElementById("hdr-reviewed");
+      if (reviewedBtn) reviewedBtn.addEventListener("click", () => toggleStatusFilter("filter-hide-done"));
+      const flaggedBtn = document.getElementById("hdr-flagged");
+      if (flaggedBtn) flaggedBtn.addEventListener("click", () => toggleStatusFilter("filter-flagged-only"));
+
       const infoBtn = document.getElementById("show-input-info");
       const modal = document.getElementById("input-info-modal");
       const closeBtn = document.getElementById("modal-close");
@@ -1612,6 +1619,7 @@ $Header = @'
 
       const checkOnlyCb = document.createElement("input");
       checkOnlyCb.type = "checkbox";
+      checkOnlyCb.id = "filter-flagged-only";
       checkOnlyCb.checked = filterCheckOnly;
 
       checkOnlyCb.addEventListener("change", () => {
@@ -1628,6 +1636,7 @@ $Header = @'
 
       const hideDoneCb = document.createElement("input");
       hideDoneCb.type = "checkbox";
+      hideDoneCb.id = "filter-hide-done";
       hideDoneCb.checked = filterHideDone;
 
       hideDoneCb.addEventListener("change", () => {
@@ -1901,7 +1910,7 @@ $Header = @'
 
       renderPage();
       updatePager();
-      updateRowCount();
+      updateProgressSummary();
       updateBulkBar();
     }
 
@@ -1977,9 +1986,58 @@ $Header = @'
       syncPageJumpUi();
     }
 
-    function updateRowCount() {
-      const el = document.getElementById("row-count");
-      if (el) el.textContent = `Visible files: ${view.length} of ${data.length}`;
+    // ----------------------------
+    // Counts: header (this report's files per severity + review progress) and the
+    // "Visible files" line (same counts for the rows matching the filters).
+    // Recounted after every change: one pass over the rows, ~1-2 ms for 100k.
+    // ----------------------------
+    const SEV_NAMES = ["Black", "Red", "Yellow", "Green"];
+
+    function updateProgressSummary() {
+      let done = 0, flagged = 0;
+      const totalBySev = [0, 0, 0, 0], doneBySev = [0, 0, 0, 0];
+      for (let i = 0; i < rowCount; i++) {
+        const r = data[i], s = rowSevRank[i];
+        if (r.done) done++;
+        if (r.check) flagged++;
+        if (s < 4) {
+          totalBySev[s]++;
+          if (r.done) doneBySev[s]++;
+        }
+      }
+
+      const fmt = n => n.toLocaleString();
+      const setText = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+
+      // Header numbers describe this report (the parser writes the whole input's counts,
+      // which is wrong for split reports)
+      setText("hdr-files", fmt(rowCount));
+      SEV_NAMES.forEach((name, s) => setText(`hdr-count-${name.toLowerCase()}`, fmt(totalBySev[s])));
+
+      const pct = rowCount ? Math.floor(done * 100 / rowCount) : 0;
+      setText("hdr-reviewed-count", `${fmt(done)}/${fmt(rowCount)} (${pct}%)`);
+      setText("hdr-flagged-count", fmt(flagged));
+
+      // The counters toggle the matching status filter; highlight them while it is on
+      const reviewedBtn = document.getElementById("hdr-reviewed");
+      if (reviewedBtn) {
+        reviewedBtn.title = SEV_NAMES.map((name, s) => `${name} ${fmt(doneBySev[s])}/${fmt(totalBySev[s])}`).join(" · ") +
+          `\nClick: ${filterHideDone ? "show" : "hide"} reviewed (✓) rows`;
+        reviewedBtn.classList.toggle("active", filterHideDone);
+      }
+      const flaggedBtn = document.getElementById("hdr-flagged");
+      if (flaggedBtn) {
+        flaggedBtn.title = `Click: ${filterCheckOnly ? "show all rows" : "show flagged (★) rows only"}`;
+        flaggedBtn.classList.toggle("active", filterCheckOnly);
+      }
+
+      let viewDone = 0, viewFlagged = 0;
+      for (const i of view) {
+        if (data[i].done) viewDone++;
+        if (data[i].check) viewFlagged++;
+      }
+      setText("row-count",
+        `Visible files: ${fmt(view.length)} of ${fmt(rowCount)} · ${fmt(viewDone)} reviewed · ${fmt(viewFlagged)} flagged`);
     }
 
 
@@ -2183,6 +2241,7 @@ $Header = @'
         queueSaveMarks([i]);
         forgetBulkUndo();
         if ((isCheck && filterCheckOnly) || (isDone && filterHideDone)) applyAll();
+        else updateProgressSummary();
       });
 
       tbody.addEventListener("click", (e) => {
@@ -2356,6 +2415,37 @@ $css = @"
 
   .hdr-meta { white-space: nowrap; }
   .hdr-dot { opacity: 0.5; }
+
+  /* Review progress counters in the header (click toggles the matching status filter) */
+  .hdr-chip {
+    background: none;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    color: inherit;
+    font-size: inherit;
+    padding: 1px 6px;
+    margin: 0;
+    cursor: pointer;
+  }
+
+  .hdr-chip:hover,
+  .hdr-chip:active {
+    background: rgba(255, 255, 255, 0.08);
+    transform: none;
+  }
+
+  .hdr-chip.active {
+    border-color: rgba(255, 235, 59, 0.6);
+    background: rgba(255, 235, 59, 0.12);
+  }
+
+  html[data-theme="light"] .hdr-chip:hover,
+  html[data-theme="light"] .hdr-chip:active { background: rgba(0, 0, 0, 0.06); }
+
+  html[data-theme="light"] .hdr-chip.active {
+    border-color: rgba(180, 140, 0, 0.7);
+    background: rgba(255, 235, 59, 0.35);
+  }
 
   .hdr-right {
     display: flex;
@@ -2996,12 +3086,18 @@ $titleAndTable = @"
     <div class="hdr-sub">
       <span class="hdr-meta">Input: <strong>$($baseInfo.Snaffler_File)</strong></span>
       <span class="hdr-dot">&#8226;</span>
-      <span class="hdr-meta">Files: <strong>$filesum</strong></span>
+      <span class="hdr-meta">Files: <strong id="hdr-files">$filesum</strong></span>
       <span class="hdr-dot">&#8226;</span>
-      <span class="hdr-meta sev black">B: <strong>$blackscount</strong></span>
-      <span class="hdr-meta sev red">R: <strong>$redscount</strong></span>
-      <span class="hdr-meta sev yellow">Y: <strong>$yellowscount</strong></span>
-      <span class="hdr-meta sev green">G: <strong>$greenscount</strong></span>
+      <span class="hdr-meta sev black">B: <strong id="hdr-count-black">$blackscount</strong></span>
+      <span class="hdr-meta sev red">R: <strong id="hdr-count-red">$redscount</strong></span>
+      <span class="hdr-meta sev yellow">Y: <strong id="hdr-count-yellow">$yellowscount</strong></span>
+      <span class="hdr-meta sev green">G: <strong id="hdr-count-green">$greenscount</strong></span>
+      <span class="hdr-dot">&#8226;</span>
+      <span class="hdr-meta">
+        <button type="button" id="hdr-reviewed" class="hdr-chip">Reviewed <strong id="hdr-reviewed-count">0</strong></button>
+        <span class="hdr-dot">&#183;</span>
+        <button type="button" id="hdr-flagged" class="hdr-chip">Flagged <strong id="hdr-flagged-count">0</strong></button>
+      </span>
       <span class="hdr-dot">&#8226;</span>
       <span class="hdr-meta">Parsed: <strong>$(Format-TimePrettyUtc $baseInfo.Report_GeneratedUtc)</strong></span>
 
