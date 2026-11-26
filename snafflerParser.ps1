@@ -166,11 +166,11 @@ function gridview($action){
 			exit
 		}
 		write-host "[*] Starting Gridview (opens in background)"
-		$passthruobjec = Import-Csv -Path "$($gridin)" |  Out-GridView -Title "FullView" -PassThru
+		$passthruobjec = Import-Csv -Path "$($gridin)" -Encoding UTF8 |  Out-GridView -Title "FullView" -PassThru
 
 	} elseif ($action -eq "start") {
 		write-host "[*] Writing Gridview output file for further use"
-		$fulloutput | select-object severity,rule,keyword,modified,extension,unc,content | Export-Csv -Path "$($outputname)_loot_gridview.csv" -NoTypeInformation
+		$fulloutput | select-object severity,rule,keyword,modified,extension,unc,content | Export-Csv -Path "$($outputname)_loot_gridview.csv" -NoTypeInformation -Encoding UTF8
 		write-host "[*] Starting Gridview (opens in background)"
 		$passthruobjec = $fulloutput | select-object severity,rule,keyword,modified,extension,unc,content |  Out-GridView -Title "FullView" -PassThru
 	}
@@ -490,19 +490,19 @@ function explorerpp($objects) {
 # Function to export as CSV
 function exportcsv($object ,$name){
 	write-host "[*] Storing: $($outputname)_loot_$($name).csv"
-	$object | select-object severity,rule,keyword,modified,extension,unc,content | Export-Csv -Path "$($outputname)_loot_$($name).csv" -NoTypeInformation
+	$object | select-object severity,rule,keyword,modified,extension,unc,content | Export-Csv -Path "$($outputname)_loot_$($name).csv" -NoTypeInformation -Encoding UTF8
 }
 
 # Function to export as TXT
 function exporttxt($object ,$name){
 	write-host "[*] Storing: $($outputname)_loot_$($name).txt"
-	$object | Format-Table severity,rule,keyword,modified,extension,unc,content -AutoSize | Out-String -Width 10000 | Out-File -FilePath "$($outputname)_loot_$($name).txt"
+	$object | Format-Table severity,rule,keyword,modified,extension,unc,content -AutoSize | Out-String -Width 10000 | Out-File -FilePath "$($outputname)_loot_$($name).txt" -Encoding UTF8
 }
 
 # Function to export as JSON
 function exportjson($object ,$name){
 	write-host "[*] Storing: $($outputname)_loot_$($name).json"
-	$object | select-object severity,rule,keyword,modified,extension,unc,content | ConvertTo-Json -depth 50  | Out-File -FilePath "$($outputname)_loot_$($name).json"
+	$object | select-object severity,rule,keyword,modified,extension,unc,content | ConvertTo-Json -depth 50  | Out-File -FilePath "$($outputname)_loot_$($name).json" -Encoding UTF8
 }
 
 # Function to export as HTML
@@ -3041,7 +3041,7 @@ $sharescount = $shares | Measure-Object -Line -Property unc
 if ($sharescount.lines -ge 1) {
 	write-host "[+] Shares identified: $($sharescount.lines)"
 	write-host "[*] Writing share output file"
-	$shares | Format-Table -AutoSize | Out-File -FilePath "$($outputname)_shares.txt"
+	$shares | Format-Table -AutoSize | Out-File -FilePath "$($outputname)_shares.txt" -Encoding UTF8
 } else {
 	write-host "[!] Shares identified: 0"
 	write-host "[?] Was Snaffler executed with parameter -y ?"
