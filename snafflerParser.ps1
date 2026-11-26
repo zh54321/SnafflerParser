@@ -3069,12 +3069,13 @@ $fulloutput = $files | Sort-Object `
 
 # Group once into a hashtable: keys = "Black"/"Red"/...
 $bySeverity = $fulloutput | Group-Object -Property severity -AsHashTable -AsString
+if ($null -eq $bySeverity) { $bySeverity = @{} }
 
-# Pull groups out (always define them as arrays, even if empty)
-$blacks  = @($bySeverity['Black'])
-$reds    = @($bySeverity['Red'])
-$yellows = @($bySeverity['Yellow'])
-$greens  = @($bySeverity['Green'])
+# Pull groups out (always define them as arrays, even if empty).
+$blacks  = @(if ($bySeverity.ContainsKey('Black'))  { $bySeverity['Black'] })
+$reds    = @(if ($bySeverity.ContainsKey('Red'))    { $bySeverity['Red'] })
+$yellows = @(if ($bySeverity.ContainsKey('Yellow')) { $bySeverity['Yellow'] })
+$greens  = @(if ($bySeverity.ContainsKey('Green'))  { $bySeverity['Green'] })
 
 # Counts
 $blackscount  = $blacks.Count
