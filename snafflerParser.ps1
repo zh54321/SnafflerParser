@@ -28,8 +28,8 @@
 	.Parameter gridviewload
 	Switch to load an existing PS gridview output (CSV)
 	.Parameter gridin
-	Input file (full path or filename)
-	Defaults to snafflerout.txt_loot_gridview.csv
+	Gridview CSV to load with -gridviewload (full path or filename)
+	Defaults to the file -gridview wrote for the -in file: <input name without extension>_loot_gridview.csv in the current folder (snafflerout_loot_gridview.csv)
 	.Parameter pte
 	pte (pass to explorer) exports the shares to Explorer++ as bookmarks (grouped by host)
 	Explorer++ must be configured to be in Portable mode (settings saved in xml file) and only one instance is allowed.
@@ -52,7 +52,7 @@
 	(Will  additionally show the output in PS Gridview and save the gridview for later use)
 	.Example
 	.\snafflerparser.ps1 -gridviewload
-	(Load a existing gridview (defaults to snafflerout.txt_loot_gridview.csv))
+	(Load an existing gridview (defaults to snafflerout_loot_gridview.csv))
 	.Example
 	.\snafflerparser.ps1 -gridviewload -gridin mygridviewfile.csv
 	(Load specific gridview file)
@@ -79,7 +79,7 @@ Param (
 	[switch]
 	$split,
 	[String]
-	$gridin = 'snafflerout.txt_loot_gridview.csv',
+	$gridin = '',
 	[String]
 	$explorerpp = '.\Explorer++.exe',
 	[switch]
@@ -165,13 +165,15 @@ function Format-DurationPretty {
 
 function gridview($action){
 	if ($action -eq "load") {
-		write-host "[*] Loading stored Gridview file: $($gridin)"
-		if (!(Test-Path -LiteralPath $inpath -PathType Leaf)) {
-			write-host "[-] Input file not found $($gridin) use -gridin to specify the file csv"
+		# Default: the file -gridview writes for this input (<input name without extension>_loot_gridview.csv)
+		$gridPath = if ($gridin) { $gridin } else { "$([System.IO.Path]::GetFileNameWithoutExtension($inPath))_loot_gridview.csv" }
+		write-host "[*] Loading stored Gridview file: $gridPath"
+		if (!(Test-Path -LiteralPath $gridPath -PathType Leaf)) {
+			write-host "[-] Gridview file not found $gridPath use -gridin to specify the CSV file"
 			exit
 		}
 		write-host "[*] Starting Gridview (opens in background)"
-		$passthruobjec = Import-Csv -Path "$($gridin)" -Encoding UTF8 |  Out-GridView -Title "FullView" -PassThru
+		$passthruobjec = Import-Csv -LiteralPath $gridPath -Encoding UTF8 |  Out-GridView -Title "FullView" -PassThru
 
 	} elseif ($action -eq "start") {
 		write-host "[*] Writing Gridview output file for further use"
