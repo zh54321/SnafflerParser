@@ -102,6 +102,11 @@ if ([System.IO.Path]::IsPathRooted($in)) {
 # Normalize (removes .\, ..\, etc.)
 $inPath = [System.IO.Path]::GetFullPath($inPath)
 
+# 5.1 writes a "#TYPE ..." header unless -NoTypeInformation is passed;
+# PowerShell 7 omits it by default and 7.7+ warns that the switch is obsolete.
+$csvTypeParam = @{}
+if ($PSVersionTable.PSVersion.Major -le 5) { $csvTypeParam.NoTypeInformation = $true }
+
 
 # Function section-----------------------------------------------------------------------------------
 
@@ -170,7 +175,7 @@ function gridview($action){
 
 	} elseif ($action -eq "start") {
 		write-host "[*] Writing Gridview output file for further use"
-		$fulloutput | select-object severity,rule,keyword,modified,extension,unc,content | Export-Csv -Path "$($outputname)_loot_gridview.csv" -NoTypeInformation -Encoding UTF8
+		$fulloutput | select-object severity,rule,keyword,modified,extension,unc,content | Export-Csv -Path "$($outputname)_loot_gridview.csv" -Encoding UTF8 @csvTypeParam
 		write-host "[*] Starting Gridview (opens in background)"
 		$passthruobjec = $fulloutput | select-object severity,rule,keyword,modified,extension,unc,content |  Out-GridView -Title "FullView" -PassThru
 	}
@@ -490,7 +495,7 @@ function explorerpp($objects) {
 # Function to export as CSV
 function exportcsv($object ,$name){
 	write-host "[*] Storing: $($outputname)_loot_$($name).csv"
-	$object | select-object severity,rule,keyword,modified,extension,unc,content | Export-Csv -Path "$($outputname)_loot_$($name).csv" -NoTypeInformation -Encoding UTF8
+	$object | select-object severity,rule,keyword,modified,extension,unc,content | Export-Csv -Path "$($outputname)_loot_$($name).csv" -Encoding UTF8 @csvTypeParam
 }
 
 # Function to export as TXT
