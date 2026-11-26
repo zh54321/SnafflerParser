@@ -544,11 +544,13 @@ $Header = @'
       return path.substring(path.lastIndexOf("/") + 1);
     }
 
-    function getProgressKey() {
+    // Marks (flagged/done) are shared by every report made from the same Snaffler file:
+    // the full, split and re-sorted reports all use this key and the rows' stable ids.
+    function getMarksKey() {
       const sha = getReportSha256();
       return sha
-        ? `snaffler_progress::sha256::${sha}`
-        : `snaffler_progress::file::${getCurrentFileName()}`;
+        ? `snaffler_marks::sha256::${sha}`
+        : `snaffler_marks::file::${getCurrentFileName()}`;
     }
 
     // ----------------------------
@@ -608,54 +610,113 @@ $Header = @'
     // ----------------------------
     // Progress persistence (check/done)
     // ----------------------------
+    // Stored as two bit arrays indexed by the row's stable id (set by the parser), base64-encoded:
+    // { v: 2, check: "<base64>", done: "<base64>" }. About 25 KB for 100k findings, however many
+    // are marked. Reports from older parser versions stored row positions under
+    // "snaffler_progress::..." keys; those are left untouched so old report files keep their
+    // marks (positions can't be mapped to ids reliably).
     let progressSaveTimer = null;
+    const dirtyRows = new Set(); // row indexes changed since the last save
 
-    function loadProgressFromLocalStorage() {
+    function rowId(i) {
+      const id = data[i].id;
+      return (Number.isInteger(id) && id >= 0) ? id : i;
+    }
+
+    function base64ToBytes(b64) {
+      const bin = atob(b64 || "");
+      const bytes = new Uint8Array(bin.length);
+      for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+      return bytes;
+    }
+
+    function bytesToBase64(bytes) {
+      let bin = "";
+      for (let k = 0; k < bytes.length; k += 0x8000) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(k, k + 0x8000));
+      }
+      return btoa(bin);
+    }
+
+    function getBit(bytes, id) {
+      return (id >> 3) < bytes.length && ((bytes[id >> 3] >> (id & 7)) & 1) === 1;
+    }
+
+    function setBit(bytes, id, on) {
+      if (on) bytes[id >> 3] |= (1 << (id & 7));
+      else bytes[id >> 3] &= ~(1 << (id & 7));
+    }
+
+    // Marks as currently stored (possibly written by another report of the same input)
+    function readStoredMarks() {
       try {
-        const raw = localStorage.getItem(getProgressKey());
-        if (!raw) return;
-
-        const saved = JSON.parse(raw);
-        // saved.items is array of { i, c, d } where i = row index
-        if (!saved || !Array.isArray(saved.items)) return;
-
-        for (const it of saved.items) {
-          const i = it.i;
-          if (!Number.isInteger(i) || i < 0 || i >= data.length) continue;
-          data[i].check = !!it.c;
-          data[i].done = !!it.d;
+        const saved = JSON.parse(localStorage.getItem(getMarksKey()) || "null");
+        if (saved && saved.v === 2) {
+          return { check: base64ToBytes(saved.check), done: base64ToBytes(saved.done) };
         }
       } catch (e) {
-        console.warn("Failed to load progress:", e);
+        console.warn("Failed to read stored marks:", e);
+      }
+      return { check: new Uint8Array(0), done: new Uint8Array(0) };
+    }
+
+    function loadProgressFromLocalStorage() {
+      const stored = readStoredMarks();
+      for (let i = 0; i < data.length; i++) {
+        const id = rowId(i);
+        const c = getBit(stored.check, id), d = getBit(stored.done, id);
+        // Rows marked in storage take the stored state; other rows keep the state
+        // embedded by "Save HTML" (if any)
+        if (c || d) {
+          data[i].check = c;
+          data[i].done = d;
+        }
       }
     }
 
-    function saveProgressToLocalStorageDebounced() {
+    function saveProgressNow() {
       clearTimeout(progressSaveTimer);
-      progressSaveTimer = setTimeout(() => {
-        try {
-          // store only rows that have check or done = true (keeps storage small)
-          const items = [];
-          for (let i = 0; i < data.length; i++) {
-            const r = data[i];
-            if (r.check || r.done) items.push({ i, c: r.check ? 1 : 0, d: r.done ? 1 : 0 });
-          }
-          localStorage.setItem(getProgressKey(), JSON.stringify({ v: 1, items }));
-        } catch (e) {
-          console.warn("Failed to save progress:", e);
+      if (!dirtyRows.size) return;
+      try {
+        // Re-read and change only the rows edited here, so marks set in other reports
+        // of the same input (e.g. open in another tab) are kept
+        const stored = readStoredMarks();
+        let maxId = 0;
+        for (const i of dirtyRows) maxId = Math.max(maxId, rowId(i));
+        const size = Math.max(stored.check.length, stored.done.length, (maxId >> 3) + 1);
+        const check = new Uint8Array(size); check.set(stored.check);
+        const done = new Uint8Array(size); done.set(stored.done);
+
+        for (const i of dirtyRows) {
+          setBit(check, rowId(i), !!data[i].check);
+          setBit(done, rowId(i), !!data[i].done);
         }
-      }, 150);
+
+        localStorage.setItem(getMarksKey(), JSON.stringify({ v: 2, check: bytesToBase64(check), done: bytesToBase64(done) }));
+        dirtyRows.clear();
+      } catch (e) {
+        console.warn("Failed to save progress:", e);
+      }
     }
 
-    function resetProgressEverywhere() {
-      // clear memory
+    // Remember which rows changed and save shortly after (batches quick successive changes)
+    function queueSaveMarks(rowIndexes) {
+      for (const i of rowIndexes) dirtyRows.add(i);
+      clearTimeout(progressSaveTimer);
+      progressSaveTimer = setTimeout(saveProgressNow, 150);
+    }
+
+    // Don't lose a change made just before the tab is closed
+    window.addEventListener("pagehide", saveProgressNow);
+
+    function resetProgressForThisReport() {
+      // Only this report's rows: other reports of the same input share the stored marks
       for (let i = 0; i < data.length; i++) {
         data[i].check = false;
         data[i].done = false;
+        dirtyRows.add(i);
       }
-
-      // clear storage
-      try { localStorage.removeItem(getProgressKey()); } catch {}
+      saveProgressNow();
 
       // refresh UI
       page = 1;
@@ -1173,7 +1234,7 @@ $Header = @'
       if (resetProgressBtn) {
         resetProgressBtn.addEventListener("click", () => {
           if (!confirm("Reset stored progress (\u2605 flagged / \u2713 reviewed) for this report?")) return;
-          resetProgressEverywhere();
+          resetProgressForThisReport();
         });
       }
 
@@ -1888,7 +1949,7 @@ $Header = @'
         const tr = cb.closest("tr");
         if (tr) tr.classList.toggle(isCheck ? "flagged" : "done", cb.checked);
 
-        saveProgressToLocalStorageDebounced();
+        queueSaveMarks([i]);
         if ((isCheck && filterCheckOnly) || (isDone && filterHideDone)) applyAll();
       });
 
@@ -2913,6 +2974,7 @@ write-host "[*] Streaming parse of input file"
 # calls (ReadLine, Split, GetExtension, List.Add, ...): on PowerShell 7 every method call
 # made from script is expensive (~20 us measured), which made this loop ~4x slower.
 # Each [File] line becomes one object; the loop's output is collected into $files.
+$findingId = 0
 $files = @(foreach ($raw in [System.IO.File]::ReadLines($inPath)) {
 
         # Split on tab; keep empties (important because the snaffler output file has blank columns)
@@ -2948,6 +3010,10 @@ $files = @(foreach ($raw in [System.IO.File]::ReadLines($inPath)) {
             $unc = $cols[11]
             if ($unc -notmatch '\S') { continue }
 
+            # Stable finding number (1 = first finding in the input). It is the same in the full,
+            # split and re-sorted reports of this input, so the HTML report stores marks by it.
+            $findingId++
+
             # Properties in export column order, so all exports can use these objects directly
             [PsCustomObject]@{
                 severity  = $cols[3]
@@ -2959,6 +3025,7 @@ $files = @(foreach ($raw in [System.IO.File]::ReadLines($inPath)) {
                 unc       = $unc
                 # Support both old (13-col) and new (14-col) Snaffler output formats.
                 content   = if ($cols.Length -gt 13) { $cols[13] } elseif ($cols.Length -gt 12) { $cols[12] } else { '' }
+                id        = $findingId
             }
             continue
         }
