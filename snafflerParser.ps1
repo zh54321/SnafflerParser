@@ -717,6 +717,7 @@ $Header = @'
         dirtyRows.add(i);
       }
       saveProgressNow();
+      lastBulk = null;
 
       // refresh UI
       page = 1;
@@ -796,6 +797,43 @@ $Header = @'
       const e = (r.extension || "").toLowerCase().trim();
       rowExtKey[i] = e ? e : "(no ext)";
     }
+
+    // Share (\\host\share) per row as a numeric id. Keys are lower-case because Windows host
+    // and share names are case-insensitive; the label keeps the first spelling seen.
+    const shares = [];                 // id -> { key, label, count }
+    const shareIdByKey = new Map();    // lower-case \\host\share -> id
+    const shareIdByPrefix = new Map(); // exact spelling -> id (repeats skip lower-casing)
+    const rowShareId = new Uint32Array(rowCount);
+    for (let i = 0; i < rowCount; i++) {
+      const unc = data[i].unc || "";
+
+      // \\host\share = everything before the 4th backslash (host and share must be non-empty)
+      let end = -1;
+      if (unc.startsWith("\\\\")) {
+        const hostEnd = unc.indexOf("\\", 2);
+        if (hostEnd > 2) {
+          end = unc.indexOf("\\", hostEnd + 1);
+          if (end === -1) end = unc.length;
+          if (end === hostEnd + 1) end = -1;
+        }
+      }
+      const prefix = end > 0 ? unc.slice(0, end) : "(other)";
+
+      let id = shareIdByPrefix.get(prefix);
+      if (id === undefined) {
+        const key = prefix.toLowerCase();
+        id = shareIdByKey.get(key);
+        if (id === undefined) {
+          id = shares.length;
+          shareIdByKey.set(key, id);
+          shares.push({ key, label: prefix, count: 0 });
+        }
+        shareIdByPrefix.set(prefix, id);
+      }
+      shares[id].count++;
+      rowShareId[i] = id;
+    }
+    const shareEnabled = new Uint8Array(shares.length).fill(1); // share filter: 1 = shown
 
     // Lower-case search text per row; built on the first search (it copies all content)
     let rowSearchText = null;
@@ -1607,6 +1645,98 @@ $Header = @'
       statusCard.body.appendChild(statusList);
       grid.appendChild(statusCard.details);
 
+      // Share card: \\host\share with finding counts, noisiest first. All/None apply to the
+      // shares currently listed, so "type a host name, then None listed" hides a whole host.
+      // (plain string compare for ties: localeCompare is slow with tens of thousands of shares)
+      const shareOrder = shares.map((_, id) => id)
+        .sort((a, b) => (shares[b].count - shares[a].count) ||
+                        (shares[a].key < shares[b].key ? -1 : shares[a].key > shares[b].key ? 1 : 0));
+      const SHARE_LIST_MAX = 500; // render limit; All/None still cover every listed share
+      let listedShares = shareOrder;
+
+      const shareCard = makeCard("Share", "", true);
+      shareCard.details.classList.add("wide");
+
+      const shareFilterInput = document.createElement("input");
+      shareFilterInput.className = "ext-search";
+      shareFilterInput.type = "text";
+      shareFilterInput.placeholder = "Filter shares... (e.g. a host name)";
+
+      const shareScroll = document.createElement("div");
+      shareScroll.className = "filter-scroll";
+
+      const shareList = document.createElement("div");
+      shareList.className = "filter-list onecol";
+
+      function renderShareList() {
+        const ft = shareFilterInput.value.trim().toLowerCase();
+        listedShares = ft ? shareOrder.filter(id => shares[id].key.includes(ft)) : shareOrder;
+        shareList.innerHTML = "";
+
+        for (const id of listedShares.slice(0, SHARE_LIST_MAX)) {
+          const label = document.createElement("label");
+          label.className = "filter-inline share-row";
+
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = shareEnabled[id] === 1;
+          cb.addEventListener("change", () => {
+            shareEnabled[id] = cb.checked ? 1 : 0;
+            page = 1;
+            applyAll();
+            updateMetaCounts();
+          });
+
+          const name = document.createElement("span");
+          name.className = "share-name";
+          name.textContent = shares[id].label;
+
+          const count = document.createElement("span");
+          count.className = "share-count";
+          count.textContent = shares[id].count.toLocaleString();
+
+          label.append(cb, name, count);
+          shareList.appendChild(label);
+        }
+
+        if (listedShares.length > SHARE_LIST_MAX) {
+          const more = document.createElement("div");
+          more.className = "filter-mini";
+          more.textContent = `... and ${listedShares.length - SHARE_LIST_MAX} more (type to narrow the list; All/None listed include them)`;
+          shareList.appendChild(more);
+        }
+      }
+
+      renderShareList();
+      shareFilterInput.addEventListener("input", renderShareList);
+      shareScroll.appendChild(shareList);
+
+      function setListedShares(on) {
+        for (const id of listedShares) shareEnabled[id] = on ? 1 : 0;
+        renderShareList();
+        page = 1;
+        applyAll();
+        updateMetaCounts();
+      }
+
+      const shareActions = document.createElement("div");
+      shareActions.className = "filter-actions-row";
+
+      const shareAll = document.createElement("button");
+      shareAll.textContent = "All listed";
+      shareAll.title = "Show every share in the list above";
+      shareAll.addEventListener("click", () => setListedShares(true));
+
+      const shareNone = document.createElement("button");
+      shareNone.textContent = "None listed";
+      shareNone.title = "Hide every share in the list above";
+      shareNone.addEventListener("click", () => setListedShares(false));
+
+      shareActions.append(shareAll, shareNone);
+
+      shareCard.body.append(shareFilterInput, shareScroll, shareActions);
+      grid.appendChild(shareCard.details);
+
       // Row count display
       const rowCountDisplay = document.createElement("div");
       rowCountDisplay.id = "row-count";
@@ -1619,6 +1749,9 @@ $Header = @'
         sevCard.meta.textContent = `${selectedSeverities.size}/4`;
         yrCard.meta.textContent = years.length ? `${selectedYears.size}/${years.length}` : "";
         extCard.meta.textContent = exts.length ? `${selectedExtensions.size}/${exts.length}` : "";
+        let sharesShown = 0;
+        for (let id = 0; id < shares.length; id++) sharesShown += shareEnabled[id];
+        shareCard.meta.textContent = `${sharesShown}/${shares.length}`;
       }
       updateMetaCounts();
 
@@ -1640,6 +1773,10 @@ $Header = @'
         renderExtList("");
         extList.querySelectorAll("input[type=checkbox]").forEach(cb => cb.checked = true);
 
+        shareEnabled.fill(1);
+        shareFilterInput.value = "";
+        renderShareList();
+
         checkOnlyCb.checked = false;
         hideDoneCb.checked = false;
 
@@ -1647,6 +1784,69 @@ $Header = @'
         applyAll();
         updateMetaCounts();
       });
+    }
+
+    // ----------------------------
+    // Bulk actions: apply to every row matching the current filters (all pages)
+    // ----------------------------
+    const BULK_CONFIRM_ABOVE = 50; // ask before changing more rows than this
+    let lastBulk = null;           // { label, before: [rowIndex, check, done][] } for Undo
+
+    function updateBulkBar() {
+      const n = view.length;
+      const countEl = document.getElementById("bulk-count");
+      if (countEl) countEl.textContent = `All ${n.toLocaleString()} matching rows:`;
+
+      for (const id of ["bulk-flag", "bulk-done", "bulk-clear"]) {
+        const b = document.getElementById(id);
+        if (b) b.disabled = (n === 0);
+      }
+
+      const undo = document.getElementById("bulk-undo");
+      if (undo) {
+        undo.disabled = !lastBulk;
+        undo.textContent = lastBulk ? `Undo "${lastBulk.label}" (${lastBulk.before.length.toLocaleString()})` : "Undo";
+      }
+    }
+
+    function bulkApply(label, change) {
+      const rows = view.slice();
+      if (!rows.length) return;
+      if (rows.length > BULK_CONFIRM_ABOVE &&
+          !confirm(`${label}: ${rows.length.toLocaleString()} rows (every row matching the current filters, on all pages)?`)) return;
+
+      lastBulk = { label, before: rows.map(i => [i, !!data[i].check, !!data[i].done]) };
+      for (const i of rows) change(data[i]);
+      queueSaveMarks(rows);
+      applyAll();
+    }
+
+    function bulkUndo() {
+      if (!lastBulk) return;
+      const rows = [];
+      for (const [i, c, d] of lastBulk.before) {
+        data[i].check = c;
+        data[i].done = d;
+        rows.push(i);
+      }
+      lastBulk = null;
+      queueSaveMarks(rows);
+      applyAll();
+    }
+
+    // A later single change would be overwritten by Undo, so Undo only covers the last action
+    function forgetBulkUndo() {
+      if (!lastBulk) return;
+      lastBulk = null;
+      updateBulkBar();
+    }
+
+    function wireBulkBar() {
+      const on = (id, fn) => { const b = document.getElementById(id); if (b) b.addEventListener("click", fn); };
+      on("bulk-flag", () => bulkApply("Flag all", r => { r.check = true; }));
+      on("bulk-done", () => bulkApply("Mark all done", r => { r.done = true; }));
+      on("bulk-clear", () => bulkApply("Clear marks", r => { r.check = false; r.done = false; }));
+      on("bulk-undo", bulkUndo);
     }
 
     // ----------------------------
@@ -1662,6 +1862,7 @@ $Header = @'
         if (!selectedSeverities.has(r.severity)) continue;
         if (selectedYears && !selectedYears.has(rowYear[i])) continue;
         if (selectedExtensions && !selectedExtensions.has(rowExtKey[i])) continue;
+        if (!shareEnabled[rowShareId[i]]) continue;
         if (filterCheckOnly && !r.check) continue;
         if (filterHideDone && r.done) continue;
         if (searchText && !searchText[i].includes(searchQ)) continue;
@@ -1701,6 +1902,7 @@ $Header = @'
       renderPage();
       updatePager();
       updateRowCount();
+      updateBulkBar();
     }
 
     // ----------------------------
@@ -1756,11 +1958,21 @@ $Header = @'
 
     function updatePager() {
       const totalPages = Math.max(1, Math.ceil(view.length / pageSize));
-      document.getElementById("pageInfo").textContent =
-        `Page ${page}/${totalPages} - ${view.length} rows (filtered)`;
+      const info = `Page ${page}/${totalPages} - ${view.length} rows (filtered)`;
 
-      document.getElementById("prevPage").disabled = (page <= 1);
-      document.getElementById("nextPage").disabled = (page >= totalPages);
+      // Top pager and the one below the table show the same state
+      for (const [infoId, prevId, nextId] of [["pageInfo", "prevPage", "nextPage"], ["pageInfoBottom", "prevPageBottom", "nextPageBottom"]]) {
+        const infoEl = document.getElementById(infoId);
+        if (infoEl) infoEl.textContent = info;
+        const prev = document.getElementById(prevId);
+        if (prev) prev.disabled = (page <= 1);
+        const next = document.getElementById(nextId);
+        if (next) next.disabled = (page >= totalPages);
+      }
+
+      // The bottom pager is only useful with more than one page
+      const bottom = document.getElementById("pager-bottom");
+      if (bottom) bottom.hidden = (totalPages <= 1);
 
       syncPageJumpUi();
     }
@@ -1860,6 +2072,25 @@ $Header = @'
       gotoPage(page + 1);
     });
 
+    // Bottom pager: change page, then scroll to the table top so the new page starts at row 1
+    function scrollToTableTop() {
+      const table = document.getElementById("loot-table");
+      if (!table) return;
+      const header = document.getElementById("report-header"); // sticky, covers the top
+      const offset = header ? header.getBoundingClientRect().height : 0;
+      window.scrollTo({ top: table.getBoundingClientRect().top + window.scrollY - offset });
+    }
+
+    document.getElementById("prevPageBottom").addEventListener("click", () => {
+      gotoPage(page - 1);
+      scrollToTableTop();
+    });
+
+    document.getElementById("nextPageBottom").addEventListener("click", () => {
+      gotoPage(page + 1);
+      scrollToTableTop();
+    });
+
     document.getElementById("pageSize").addEventListener("change", (e) => {
       pageSize = parseInt(e.target.value, 10);
       page = 1;
@@ -1950,6 +2181,7 @@ $Header = @'
         if (tr) tr.classList.toggle(isCheck ? "flagged" : "done", cb.checked);
 
         queueSaveMarks([i]);
+        forgetBulkUndo();
         if ((isCheck && filterCheckOnly) || (isDone && filterHideDone)) applyAll();
       });
 
@@ -1987,6 +2219,7 @@ $Header = @'
     wireColumnsUi();
     buildFilterMenu();
     wirePageJump();
+    wireBulkBar();
     applyAll();
   });
 </script>
@@ -2217,6 +2450,59 @@ $css = @"
     border-radius: 10px;
     padding: 8px 10px;
     background: rgba(255, 255, 255, 0.02);
+  }
+
+  /* Share card spans two grid columns (share names are long); one column on narrow screens */
+  details.filter-card.wide { grid-column: span 2; }
+
+  @media (max-width: 780px) {
+    details.filter-card.wide { grid-column: auto; }
+  }
+
+  .share-row {
+    display: flex;
+    width: 100%;
+    margin-right: 0;
+  }
+
+  .share-row .share-name { overflow-wrap: anywhere; }
+
+  .share-row .share-count {
+    margin-left: auto;
+    padding-left: 10px;
+    font-size: 12px;
+    opacity: 0.7;
+  }
+
+  /* Pager below the table */
+  .pager-bottom {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+    margin: 10px 0 24px 0;
+  }
+
+  .pager-bottom[hidden] { display: none; }
+
+  /* Bulk actions bar (above the table) */
+  .bulk-bar {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+    margin: 0 0 10px 0;
+  }
+
+  .bulk-bar .bulk-label {
+    font-size: 13px;
+    opacity: 0.85;
+  }
+
+  .bulk-bar button:disabled {
+    opacity: 0.45;
+    cursor: default;
+    transform: none;
   }
 
   details.filter-card > summary {
@@ -2763,6 +3049,14 @@ $titleAndTable = @"
   <button id="export-csv" type="button" title="Export current filtered view to CSV">Export Filtered Table</button>
 </div>
 
+<div id="bulk-bar" class="bulk-bar">
+  <span id="bulk-count" class="bulk-label"></span>
+  <button id="bulk-flag" type="button" title="Flag every row matching the current filters (all pages)">&#9733; Flag all</button>
+  <button id="bulk-done" type="button" title="Mark every row matching the current filters as done (all pages)">&#10003; Mark all done</button>
+  <button id="bulk-clear" type="button" title="Remove flags and done marks from every row matching the current filters (all pages)">Clear marks</button>
+  <button id="bulk-undo" type="button" title="Undo the last bulk action" disabled>Undo</button>
+</div>
+
 <div id="cols-modal" class="modal-overlay" aria-hidden="true">
   <div class="modal">
     <div class="modal-header">
@@ -2812,6 +3106,12 @@ $titleAndTable = @"
   </thead>
   <tbody id="loot-body"></tbody>
 </table>
+
+<div id="pager-bottom" class="pager-bottom" hidden>
+  <button id="prevPageBottom" type="button">Prev</button>
+  <button id="nextPageBottom" type="button">Next</button>
+  <span id="pageInfoBottom"></span>
+</div>
 "@
 
 
