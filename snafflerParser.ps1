@@ -175,9 +175,9 @@ function gridview($action){
 
 	} elseif ($action -eq "start") {
 		write-host "[*] Writing Gridview output file for further use"
-		$fulloutput | select-object severity,rule,keyword,modified,extension,unc,content | Export-Csv -Path "$($outputname)_loot_gridview.csv" -Encoding UTF8 @csvTypeParam
+		$fulloutput | Export-Csv -Path "$($outputname)_loot_gridview.csv" -Encoding UTF8 @csvTypeParam
 		write-host "[*] Starting Gridview (opens in background)"
-		$passthruobjec = $fulloutput | select-object severity,rule,keyword,modified,extension,unc,content |  Out-GridView -Title "FullView" -PassThru
+		$passthruobjec = $fulloutput | Out-GridView -Title "FullView" -PassThru
 	}
 	$countpassthruobjec = $passthruobjec | Measure-Object -Line -Property unc
 	if ($countpassthruobjec.lines -ge 1) {
@@ -495,7 +495,8 @@ function explorerpp($objects) {
 # Function to export as CSV
 function exportcsv($object ,$name){
 	write-host "[*] Storing: $($outputname)_loot_$($name).csv"
-	$object | select-object severity,rule,keyword,modified,extension,unc,content | Export-Csv -Path "$($outputname)_loot_$($name).csv" -Encoding UTF8 @csvTypeParam
+	# The parsed objects already hold exactly the export columns, in order
+	$object | Export-Csv -Path "$($outputname)_loot_$($name).csv" -Encoding UTF8 @csvTypeParam
 }
 
 # Function to export as TXT
@@ -507,7 +508,8 @@ function exporttxt($object ,$name){
 # Function to export as JSON
 function exportjson($object ,$name){
 	write-host "[*] Storing: $($outputname)_loot_$($name).json"
-	$object | select-object severity,rule,keyword,modified,extension,unc,content | ConvertTo-Json -depth 50  | Out-File -FilePath "$($outputname)_loot_$($name).json" -Encoding UTF8
+	# -InputObject @(...) keeps a JSON array even for a single finding (piping one object gives {...})
+	ConvertTo-Json -InputObject @($object) -Depth 50 | Out-File -FilePath "$($outputname)_loot_$($name).json" -Encoding UTF8
 }
 
 # Function to export as HTML
@@ -2753,21 +2755,9 @@ $titleAndTable = @"
 
 
 # ---------------- Build JSON blob from the PS objects ----------------
-$rowsForJson = $object | ForEach-Object {
-    [pscustomobject]@{
-        severity  = $_.severity
-        rule      = $_.rule
-        keyword   = $_.keyword
-        modified  = $_.modified
-        unc       = $_.unc
-        extension = $_.extension
-        content   = $_.content
-        check     = $false
-        done      = $false
-    }
-}
-
-$json = $rowsForJson | ConvertTo-Json -Depth 6 -Compress
+# The page treats a missing check/done as unchecked, so the objects are serialized as-is.
+# -InputObject @(...) keeps a JSON array even for a single finding (the page needs an array).
+$json = ConvertTo-Json -InputObject @($object) -Depth 6 -Compress
 $json = $json -replace '</script', '<\/script'
 $dataBlob = "<script id='loot-data' type='application/json'>$json</script>"
 
@@ -2886,8 +2876,7 @@ if (!(Test-Path -LiteralPath $inpath -PathType Leaf)) {
 		write-host "[*] Importing data from file"
 		$outputname = (Get-Item $inpath).BaseName
 
-		# Streaming containers
-		$files = [System.Collections.Generic.List[object]]::new()
+		# Share container (findings are collected by the parse loop below)
 		$sharesSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
 
@@ -2920,21 +2909,59 @@ if (!(Test-Path -LiteralPath $inpath -PathType Leaf)) {
 write-host "[*] Streaming parse of input file"
 
 # We already read first line for baseInfo, now stream everything.
-# Use .NET StreamReader for speed and low memory.
-$sr = [System.IO.StreamReader]::new($inpath)
-
-try {
-    while (-not $sr.EndOfStream) {
-        $raw = $sr.ReadLine()
-        if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+# The per-line work uses PowerShell operators (-split, -match, ...) rather than .NET method
+# calls (ReadLine, Split, GetExtension, List.Add, ...): on PowerShell 7 every method call
+# made from script is expensive (~20 us measured), which made this loop ~4x slower.
+# Each [File] line becomes one object; the loop's output is collected into $files.
+$files = @(foreach ($raw in [System.IO.File]::ReadLines($inPath)) {
 
         # Split on tab; keep empties (important because the snaffler output file has blank columns)
-        $cols = $raw.Split("`t", [System.StringSplitOptions]::None)
+        $cols = $raw -split "`t"
 
         # Need at least 3 columns for Type check: [0]=user, [1]=timestamp, [2]=typ
+        # (also skips blank lines)
         if ($cols.Length -lt 3) { continue }
 
         $typ = $cols[2]
+
+        if ($typ -eq "[File]") {
+            # A [File] line is tab-separated. Columns by index:
+            #   cols[0]  user@host
+            #   cols[1]  timestamp
+            #   cols[2]  [File]
+            #   cols[3]  severity (Black/Red/Yellow/Green)
+            #   cols[4]  rule name
+            #   cols[5]  readable  (R or empty)
+            #   cols[6]  writable  (W or empty)
+            #   cols[7]  modifiable (M or empty)
+            #   cols[8]  matched keyword/string
+            #   cols[9]  file size (bytes)
+            #   cols[10] last-modified timestamp
+            #   cols[11] UNC path
+            #
+            # Snaffler added a new column after the UNC in release 1.0.244:
+            #   OLD (13 cols): cols[12] = content (matched text snippet)
+            #   NEW (14 cols): cols[12] = original filename (for SCCM content-lib files; usually empty)
+            #                  cols[13] = content
+            if ($cols.Length -lt 12) { continue }
+
+            $unc = $cols[11]
+            if ($unc -notmatch '\S') { continue }
+
+            # Properties in export column order, so all exports can use these objects directly
+            [PsCustomObject]@{
+                severity  = $cols[3]
+                rule      = $cols[4]
+                keyword   = $cols[8]
+                modified  = $cols[10]
+                # Same result as [IO.Path]::GetExtension: last ".xyz" after the last path separator
+                extension = if ($unc -match '(\.[^.\\/]+)$') { $Matches[1] } else { '' }
+                unc       = $unc
+                # Support both old (13-col) and new (14-col) Snaffler output formats.
+                content   = if ($cols.Length -gt 13) { $cols[13] } elseif ($cols.Length -gt 12) { $cols[12] } else { '' }
+            }
+            continue
+        }
 
         # ---- Job end/duration info (cheap: only runs for [Info] lines) ----
         if ($typ -eq "[Info]" -and $cols.Length -ge 4) {
@@ -2968,67 +2995,13 @@ try {
             # In current format, UNC is column index 4 (0-based): user, time, typ, color, unc, rights
             if ($cols.Length -gt 4) {
                 $shareUnc = $cols[4]
-                if (-not [string]::IsNullOrWhiteSpace($shareUnc)) {
+                if ($shareUnc -match '\S') {
                     [void]$sharesSet.Add($shareUnc)
                 }
             }
             continue
         }
-
-        if ($typ -eq "[File]") {
-            # A [File] line is tab-separated. Columns by index:
-            #   cols[0]  user@host
-            #   cols[1]  timestamp
-            #   cols[2]  [File]
-            #   cols[3]  severity (Black/Red/Yellow/Green)
-            #   cols[4]  rule name
-            #   cols[5]  readable  (R or empty)
-            #   cols[6]  writable  (W or empty)
-            #   cols[7]  modifiable (M or empty)
-            #   cols[8]  matched keyword/string
-            #   cols[9]  file size (bytes)
-            #   cols[10] last-modified timestamp
-            #   cols[11] UNC path
-            #
-            # Snaffler added a new column after the UNC in release 1.0.244:
-            #   OLD (13 cols): cols[12] = content (matched text snippet)
-            #   NEW (14 cols): cols[12] = original filename (for SCCM content-lib files; usually empty)
-            #                  cols[13] = content
-            if ($cols.Length -lt 12) { continue }
-
-            $unc = $cols[11]
-            if ([string]::IsNullOrWhiteSpace($unc)) { continue }
-
-            # Support both old (13-col) and new (14-col) Snaffler output formats.
-            # The new format added alt_filename at cols[12]; content shifted to cols[13].
-            $content = if ($cols.Length -gt 13) { $cols[13] } elseif ($cols.Length -gt 12) { $cols[12] } else { '' }
-
-            # UNC sanitize for GetExtension
-            $uncSafe = $unc -replace '[\x00-\x1F]', ''
-            if ($IsWindows -or $PSVersionTable.PSVersion.Major -le 5) {
-                $uncSafe = $uncSafe -replace '[<>:"|?*]', ''
-            }
-            $ext = ''
-            try { $ext = [System.IO.Path]::GetExtension($uncSafe) } catch { $ext = '' }
-
-
-            $files.Add([PsCustomObject]@{
-				check     = $false
-				done      = $false
-                severity  = if ($cols.Length -gt 3)  { $cols[3] }  else { '' }
-                rule      = if ($cols.Length -gt 4)  { $cols[4] }  else { '' }
-                keyword   = if ($cols.Length -gt 8)  { $cols[8] }  else { '' }
-                modified  = if ($cols.Length -gt 10) { $cols[10] } else { '' }
-                unc       = $unc
-                extension = $ext
-                content   = $content
-            })
-        }
-    }
-}
-finally {
-    if ($null -ne $sr) { $sr.Dispose() }
-}
+})
 
 write-host "[*] Processing shares"
 
@@ -3051,33 +3024,30 @@ if ($sharescount.lines -ge 1) {
 
 
 
-# Define fixed severity order
-$severityRank = @{
-    Black  = 0
-    Red    = 1
-    Yellow = 2
-    Green  = 3
+# Findings of one severity, sorted by the -sort column (descending only for modified).
+# Filtering with foreach and sorting each group by property name is much faster than one
+# Sort-Object with script blocks over all findings followed by Group-Object.
+function Select-SeverityGroup([object[]]$findings, [string]$severity) {
+    @(foreach ($f in $findings) { if ($f.severity -eq $severity) { $f } }) |
+        Sort-Object -Property $sort -Descending:($sort -eq 'modified')
 }
 
-# Whether to sort descending
-$sortDescending = ($sort -eq 'modified')
+# Severity groups (always arrays, even if empty)
+$blacks  = @(Select-SeverityGroup $files 'Black')
+$reds    = @(Select-SeverityGroup $files 'Red')
+$yellows = @(Select-SeverityGroup $files 'Yellow')
+$greens  = @(Select-SeverityGroup $files 'Green')
 
-# Sort once:
-# 1) by severity rank so Black/Red/Yellow/Green always stay grouped + ordered
-# 2) then by chosen $sort column (descending only for modified)
-$fulloutput = $files | Sort-Object `
-    @{ Expression = { $severityRank[$_.severity] } ; Ascending = $true } ,
-    @{ Expression = { $_.$sort } ; Descending = $sortDescending }
+# Findings with any other severity (malformed lines) stay in the full output, listed first as before
+$others = @()
+if ($files.Count -gt ($blacks.Count + $reds.Count + $yellows.Count + $greens.Count)) {
+    $knownSeverities = 'Black', 'Red', 'Yellow', 'Green'
+    $others = @(@(foreach ($f in $files) { if ($f.severity -notin $knownSeverities) { $f } }) |
+        Sort-Object -Property $sort -Descending:($sort -eq 'modified'))
+}
 
-# Group once into a hashtable: keys = "Black"/"Red"/...
-$bySeverity = $fulloutput | Group-Object -Property severity -AsHashTable -AsString
-if ($null -eq $bySeverity) { $bySeverity = @{} }
-
-# Pull groups out (always define them as arrays, even if empty).
-$blacks  = @(if ($bySeverity.ContainsKey('Black'))  { $bySeverity['Black'] })
-$reds    = @(if ($bySeverity.ContainsKey('Red'))    { $bySeverity['Red'] })
-$yellows = @(if ($bySeverity.ContainsKey('Yellow')) { $bySeverity['Yellow'] })
-$greens  = @(if ($bySeverity.ContainsKey('Green'))  { $bySeverity['Green'] })
+# Full list: Black -> Red -> Yellow -> Green, each sorted by the -sort column
+$fulloutput = $others + $blacks + $reds + $yellows + $greens
 
 # Counts
 $blackscount  = $blacks.Count
