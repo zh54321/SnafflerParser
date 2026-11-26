@@ -81,7 +81,7 @@ Param (
 	[String]
 	$gridin = 'snafflerout.txt_loot_gridview.csv',
 	[String]
-	$exlorerpp = '.\Explorer++.exe',
+	$explorerpp = '.\Explorer++.exe',
 	[switch]
 	$pte,
 	[switch]
@@ -181,18 +181,18 @@ function gridview($action){
 	}
 	$countpassthruobjec = $passthruobjec | Measure-Object -Line -Property unc
 	if ($countpassthruobjec.lines -ge 1) {
-		if (!(Test-Path -Path $exlorerpp -PathType Leaf)) {
-			write-host "[-] Explorer++ not found at $exlorerpp use -explorerpp to specify the exe file"
+		if (!(Test-Path -Path $explorerpp -PathType Leaf)) {
+			write-host "[-] Explorer++ not found at $explorerpp use -explorerpp to specify the exe file"
 			exit
 		} else {
-			write-host "[-] Explorer++ found at $exlorerpp"
+			write-host "[-] Explorer++ found at $explorerpp"
 			write-host "[*] Found $($countpassthruobjec.lines) object. Trying to open them in Explorer++ "
 			write-host "[i] Start the script in console window runas ... /netonly to access the files as different user"
 			write-host "[i] Disables the 'Allow multiple instance' in Explorer++ to open multiple location in tabs "
 			foreach ($path in $passthruobjec.unc) {
 				$pathtoopen = (Split-Path -Path $path -Parent)
 				# Danger danger Invoke-Expression
-				& $exlorerpp $pathtoopen
+				& $explorerpp $pathtoopen
 				Start-Sleep -Milliseconds 500
 			}
 		}
@@ -206,10 +206,10 @@ function gridview($action){
 
 function explorerpp($objects) {
 
-    $explorerppfolder = Split-Path $exlorerpp
+    $explorerppfolder = Split-Path $explorerpp
     $configPath = Join-Path $explorerppfolder "config.xml"
 
-    # If exlorerpp is ".\Explorer++.exe", Split-Path returns "."
+    # If explorerpp is ".\Explorer++.exe", Split-Path returns "."
     if ($explorerppfolder -eq ".") {
         $configPath = Join-Path $pwd "config.xml"
     }
@@ -715,6 +715,54 @@ $Header = @'
 
     const DEFAULT_SEVERITIES = ["Black", "Red", "Yellow", "Green"];
     let view = []; // indexes into data[]
+
+    // ----------------------------
+    // Per-row sort/filter keys (computed once; data[] itself stays unchanged)
+    // ----------------------------
+    const rowCount = data.length;
+    const rowTime = new Float64Array(rowCount);   // modified as epoch ms
+    const rowSevRank = new Uint16Array(rowCount); // Black=0 .. Green=3, unknown=999
+    const rowYear = new Array(rowCount);          // "2024" or "(unknown)"
+    const rowExtKey = new Array(rowCount);        // lower-case extension or "(no ext)"
+
+    for (let i = 0; i < rowCount; i++) {
+      const r = data[i];
+      rowTime[i] = toTime(r.modified);
+      rowSevRank[i] = severityOrder[normSeverity(r.severity)] ?? 999;
+      rowYear[i] = getYear(r.modified);
+      const e = (r.extension || "").toLowerCase().trim();
+      rowExtKey[i] = e ? e : "(no ext)";
+    }
+
+    // Lower-case search text per row; built on the first search (it copies all content)
+    let rowSearchText = null;
+    function getSearchText() {
+      if (!rowSearchText) {
+        rowSearchText = data.map(r => `${r.unc || ""} ${r.rule || ""} ${r.keyword || ""} ${r.content || ""}`.toLowerCase());
+      }
+      return rowSearchText;
+    }
+
+    // Text columns: rank every row once per column (collator order, equal values share a rank),
+    // so later sorts compare integers instead of calling the collator.
+    const columnRankCache = new Map();
+    function getColumnRanks(col) {
+      let ranks = columnRankCache.get(col);
+      if (ranks) return ranks;
+
+      const values = data.map(r => (r[col] ?? "").toString());
+      const order = Array.from({ length: rowCount }, (_, i) => i)
+        .sort((a, b) => collator.compare(values[a], values[b]));
+
+      ranks = new Uint32Array(rowCount);
+      let rank = 0;
+      for (let k = 0; k < rowCount; k++) {
+        if (k > 0 && collator.compare(values[order[k - 1]], values[order[k]]) !== 0) rank++;
+        ranks[order[k]] = rank;
+      }
+      columnRankCache.set(col, ranks);
+      return ranks;
+    }
 
 
     // ----------------------------
@@ -1301,8 +1349,7 @@ $Header = @'
       grid.appendChild(sevCard.details);
 
       // Years card
-      const yearSet = new Set();
-      data.forEach(r => yearSet.add(getYear(r.modified)));
+      const yearSet = new Set(rowYear);
 
       const years = Array.from(yearSet).sort((a, b) => b.localeCompare(a));
       selectedYears = new Set(years);
@@ -1370,11 +1417,7 @@ $Header = @'
       grid.appendChild(yrCard.details);
 
       // Extensions card (scroll + mini-search)
-      const extSet = new Set();
-      data.forEach(r => {
-        const e = (r.extension || "").toLowerCase().trim();
-        extSet.add(e ? e : "(no ext)");
-      });
+      const extSet = new Set(rowExtKey);
 
       const exts = Array.from(extSet).sort((a, b) => a.localeCompare(b));
       selectedExtensions = new Set(exts);
@@ -1548,79 +1591,46 @@ $Header = @'
     // ----------------------------
     function applyAll() {
       view = [];
+      const searchText = searchQ ? getSearchText() : null;
 
-      for (let i = 0; i < data.length; i++) {
+      for (let i = 0; i < rowCount; i++) {
         const r = data[i];
 
         if (!selectedSeverities.has(r.severity)) continue;
-
-        if (selectedYears) {
-          const y = getYear(r.modified);
-          if (!selectedYears.has(y)) continue;
-        }
-
-        if (selectedExtensions) {
-          const e = (r.extension || "").toLowerCase().trim();
-          const key = e ? e : "(no ext)";
-          if (!selectedExtensions.has(key)) continue;
-        }
-
+        if (selectedYears && !selectedYears.has(rowYear[i])) continue;
+        if (selectedExtensions && !selectedExtensions.has(rowExtKey[i])) continue;
         if (filterCheckOnly && !r.check) continue;
         if (filterHideDone && r.done) continue;
-
-        if (searchQ) {
-          const hay = `${r.unc || ""} ${r.rule || ""} ${r.keyword || ""} ${r.content || ""}`.toLowerCase();
-          if (!hay.includes(searchQ)) continue;
-        }
+        if (searchText && !searchText[i].includes(searchQ)) continue;
 
         view.push(i);
       }
 
-      view.sort((ia, ib) => {
-        const a = data[ia], b = data[ib];
+      // Compare two rows by the chosen column (direction applied); 0 = tie
+      const dir = (sortDir === "asc") ? 1 : -1;
+      let compareCol;
+      if (sortCol === "modified") {
+        compareCol = (a, b) => (rowTime[a] - rowTime[b]) * dir;
+      } else if (sortCol === "severity") {
+        compareCol = (a, b) => (rowSevRank[a] - rowSevRank[b]) * dir;
+      } else if (sortCol === "check" || sortCol === "done") {
+        // asc: checked rows first
+        compareCol = (a, b) => {
+          const va = !!data[a][sortCol], vb = !!data[b][sortCol];
+          return (va === vb) ? 0 : (va ? -1 : 1) * dir;
+        };
+      } else {
+        const ranks = getColumnRanks(sortCol);
+        compareCol = (a, b) => (ranks[a] - ranks[b]) * dir;
+      }
 
-        const sa = severityOrder[normSeverity(a.severity)] ?? 999;
-        const sb = severityOrder[normSeverity(b.severity)] ?? 999;
-
-        if (severityPrimary) {
-          if (sa !== sb) return sa - sb;
-
-          if (sortCol === "modified") {
-            const ta = toTime(a.modified), tb = toTime(b.modified);
-            return (sortDir === "asc") ? (ta - tb) : (tb - ta);
-          }
-
-          if (sortCol === "check" || sortCol === "done") {
-            const va = !!a[sortCol], vb = !!b[sortCol];
-            if (va === vb) return 0;
-            return (sortDir === "asc") ? (va ? -1 : 1) : (va ? 1 : -1);
-          }
-
-          const va = (a[sortCol] ?? "").toString();
-          const vb = (b[sortCol] ?? "").toString();
-          const cmp = collator.compare(va, vb);
-          return (sortDir === "asc") ? cmp : -cmp;
-        }
-
-        // global sort mode
-        if (sortCol === "check" || sortCol === "done") {
-          const va = !!a[sortCol], vb = !!b[sortCol];
-          if (va !== vb) return (sortDir === "asc") ? (va ? -1 : 1) : (va ? 1 : -1);
-        } else if (sortCol === "modified") {
-          const ta = toTime(a.modified), tb = toTime(b.modified);
-          if (ta !== tb) return (sortDir === "asc") ? (ta - tb) : (tb - ta);
-        } else if (sortCol === "severity") {
-          if (sa !== sb) return (sortDir === "asc") ? (sa - sb) : (sb - sa);
-        } else {
-          const va = (a[sortCol] ?? "").toString();
-          const vb = (b[sortCol] ?? "").toString();
-          const cmp = collator.compare(va, vb);
-          if (cmp !== 0) return (sortDir === "asc") ? cmp : -cmp;
-        }
-
-        if (sa !== sb) return sa - sb;
-        return toTime(b.modified) - toTime(a.modified);
-      });
+      if (severityPrimary) {
+        // Severity groups stay together; the chosen column sorts within each group
+        view.sort((a, b) => (rowSevRank[a] - rowSevRank[b]) || compareCol(a, b));
+      } else {
+        // Global sort; ties fall back to severity, then newest first
+        view.sort((a, b) => compareCol(a, b) || (rowSevRank[a] - rowSevRank[b]) || (rowTime[b] - rowTime[a]));
+      }
 
       const totalPages = Math.max(1, Math.ceil(view.length / pageSize));
       page = Math.min(Math.max(page, 1), totalPages);
@@ -1635,12 +1645,13 @@ $Header = @'
     // ----------------------------
     function renderPage() {
       const tbody = document.getElementById("loot-body");
-      tbody.innerHTML = "";
 
       const start = (page - 1) * pageSize;
       const end = Math.min(view.length, start + pageSize);
 
-      const frag = document.createDocumentFragment();
+      // Build the whole page as one HTML string: a single innerHTML assignment is much
+      // cheaper than creating rows one by one. Checkboxes use one delegated handler (see below).
+      const rows = [];
 
       for (let k = start; k < end; k++) {
         const idx = view[k];
@@ -1658,13 +1669,10 @@ $Header = @'
         const contentKeyHtml = highlightKeyword(rawContent, r.keyword);
         const contentHtml = highlightSearchEscaped(contentKeyHtml, searchQ);
 
-        const tr = document.createElement("tr");
+        // row classes based on saved state
+        const rowClass = `${r.check ? "flagged" : ""} ${r.done ? "done" : ""}`.trim();
 
-        // apply row classes based on saved state
-        if (r.check) tr.classList.add("flagged");
-        if (r.done) tr.classList.add("done");
-
-        tr.innerHTML = `
+        rows.push(`<tr class="${rowClass}">
           <td><input type="checkbox" class="chk-check" title="Flag" data-idx="${idx}" ${r.check ? "checked" : ""}></td>
           <td><input type="checkbox" class="chk-done"  title="Reviewed" data-idx="${idx}" ${r.done ? "checked" : ""}></td>
           <td>${sevHtml}</td>
@@ -1675,39 +1683,10 @@ $Header = @'
           <td>${extHtml}</td>
           <td>${actionsHtml(r.unc)}</td>
           <td>${contentHtml}</td>
-        `;
-
-        frag.appendChild(tr);
+        </tr>`);
       }
 
-      tbody.appendChild(frag);
-
-      // checkbox wiring (only visible page)
-      tbody.querySelectorAll(".chk-check").forEach(cb => {
-        cb.addEventListener("change", (e) => {
-          const i = parseInt(e.target.dataset.idx, 10);
-          data[i].check = e.target.checked;
-
-          const tr = e.target.closest("tr");
-          if (tr) tr.classList.toggle("flagged", e.target.checked);
-
-          saveProgressToLocalStorageDebounced();
-          if (filterCheckOnly) applyAll();
-        });
-      });
-
-      tbody.querySelectorAll(".chk-done").forEach(cb => {
-        cb.addEventListener("change", (e) => {
-          const i = parseInt(e.target.dataset.idx, 10);
-          data[i].done = e.target.checked;
-
-          const tr = e.target.closest("tr");
-          if (tr) tr.classList.toggle("done", e.target.checked);
-
-          saveProgressToLocalStorageDebounced();
-          if (filterHideDone) applyAll();
-        });
-      });
+      tbody.innerHTML = rows.join("");
 
       colorSeverityVisible();
     }
@@ -1864,7 +1843,7 @@ $Header = @'
 
       if (event.key === " ") {
         active.checked = !active.checked;
-        active.dispatchEvent(new Event("change"));
+        active.dispatchEvent(new Event("change", { bubbles: true }));
         event.preventDefault();
       }
 
@@ -1887,11 +1866,29 @@ $Header = @'
     });
 
     // ----------------------------
-    // One-time wiring (event delegation for actions)
+    // One-time wiring (event delegation for row checkboxes and actions)
     // ----------------------------
     if (!actionsWired) {
       actionsWired = true;
       const tbody = document.getElementById("loot-body");
+
+      // Row checkboxes (flagged / done): one handler for all rows
+      tbody.addEventListener("change", (e) => {
+        const cb = e.target;
+        const isCheck = cb.classList.contains("chk-check");
+        const isDone = cb.classList.contains("chk-done");
+        if (!isCheck && !isDone) return;
+
+        const i = parseInt(cb.dataset.idx, 10);
+        if (isCheck) data[i].check = cb.checked;
+        else data[i].done = cb.checked;
+
+        const tr = cb.closest("tr");
+        if (tr) tr.classList.toggle(isCheck ? "flagged" : "done", cb.checked);
+
+        saveProgressToLocalStorageDebounced();
+        if ((isCheck && filterCheckOnly) || (isDone && filterHideDone)) applyAll();
+      });
 
       tbody.addEventListener("click", (e) => {
         const btn = e.target.closest(".act");
