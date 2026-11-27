@@ -797,9 +797,12 @@ $Header = @'
     // ----------------------------
     const severityOrder = { Black: 0, Red: 1, Yellow: 2, Green: 3 };
 
-    let sortCol = "modified";
-    let sortDir = "desc"; // default for modified
-    let severityPrimary = true; // default on load
+    // Default order: severity groups (Black first), newest modified first within each group.
+    // Clicking a column header sorts by that column only (click again to reverse).
+    const DEFAULT_SORT = { col: "modified", dir: "desc", severityPrimary: true };
+    let sortCol = DEFAULT_SORT.col;
+    let sortDir = DEFAULT_SORT.dir;
+    let severityPrimary = DEFAULT_SORT.severityPrimary;
 
     let page = 1;
     let pageSize = parseInt(document.getElementById("pageSize").value, 10);
@@ -2206,6 +2209,30 @@ $Header = @'
       updatePager();
       updateProgressSummary();
       updateBulkBar();
+      updateSortIndicators();
+    }
+
+    // Arrows in the table header (CSS draws them from data-sort) and the "Reset sort" button.
+    // Default order: severity is the main sort, modified (dimmed arrow) sorts within each group.
+    function updateSortIndicators() {
+      document.querySelectorAll("#loot-table thead th[data-col]").forEach(th => {
+        const col = th.dataset.col;
+        let dir = null, secondary = false;
+        if (severityPrimary && col === "severity") dir = "asc";
+        if (col === sortCol) {
+          dir = sortDir;
+          secondary = severityPrimary && col !== "severity";
+        }
+        if (dir) th.dataset.sort = dir; else delete th.dataset.sort;
+        th.classList.toggle("sort-secondary", secondary);
+        if (dir && !secondary) th.setAttribute("aria-sort", dir === "asc" ? "ascending" : "descending");
+        else th.removeAttribute("aria-sort");
+      });
+
+      const reset = document.getElementById("resetSort");
+      if (reset) {
+        reset.hidden = severityPrimary === DEFAULT_SORT.severityPrimary && sortCol === DEFAULT_SORT.col && sortDir === DEFAULT_SORT.dir;
+      }
     }
 
     // ----------------------------
@@ -2417,6 +2444,14 @@ $Header = @'
         page = 1;
         applyAll();
       });
+    });
+
+    document.getElementById("resetSort").addEventListener("click", () => {
+      sortCol = DEFAULT_SORT.col;
+      sortDir = DEFAULT_SORT.dir;
+      severityPrimary = DEFAULT_SORT.severityPrimary;
+      page = 1;
+      applyAll();
     });
 
     document.getElementById("prevPage").addEventListener("click", () => {
@@ -3044,7 +3079,8 @@ $css = @"
   .tb button:disabled { opacity: 0.4; cursor: default; background: var(--fb-surface); }
 
   /* Pager: < Page [n] of N >  1-500 of 2,500  Rows [500] */
-  .tb .tb-pager > button { padding: 2px 9px; font-size: 17px; line-height: 1.15; }
+  .tb #prevPage,
+  .tb #nextPage { padding: 2px 9px; font-size: 17px; line-height: 1.15; }
   #pageJump {
     width: 3.4em;
     padding: 4px;
@@ -3119,8 +3155,22 @@ $css = @"
   .tb .tb-danger { background: none; color: var(--fb-dim); }
   .tb .tb-danger:hover { background: none; color: #ff6b6b; border-color: rgba(255, 107, 107, 0.6); }
 
+  /* "Reset sort": a small link, only shown while the order is not the default */
+  .tb button[hidden] { display: none; }
+  .tb .tb-link { padding: 2px 6px; border: none; background: none; color: var(--fb-accent); font-size: 12px; }
+  .tb .tb-link:hover { background: none; text-decoration: underline; }
+
   /* Pager below the table */
   .tb-bottom { justify-content: center; margin: 10px 0 24px; }
+
+  /* Sort arrows in the table header (data-sort is set by the page); a dimmed arrow marks the
+     column that sorts within the severity groups */
+  #loot-table th[data-sort]::after { content: "\25B2"; margin-left: 4px; font-size: 10px; color: var(--fb-accent); }
+  #loot-table th[data-sort="desc"]::after { content: "\25BC"; }
+  #loot-table th.sort-secondary::after { opacity: 0.55; }
+  html[data-theme="light"] #loot-table th[data-sort]::after { color: #fff; }
+  #loot-table th[data-col="check"],
+  #loot-table th[data-col="done"] { padding-left: 0; padding-right: 0; }
 
   .filter-list {
     margin-top: 8px;
@@ -3179,10 +3229,10 @@ $css = @"
   /* Column widths (needs your <colgroup> classes) */
   #loot-table col.c-check { width: 32px; }
   #loot-table col.c-done { width: 32px; }
-  #loot-table col.c-sev { width: 70px; }
+  #loot-table col.c-sev { width: 86px; }
   #loot-table col.c-actions { width: 140px; }
   #loot-table col.c-mod { width: 160px; }
-  #loot-table col.c-ext { width: 90px; }
+  #loot-table col.c-ext { width: 100px; }
   #loot-table col.c-rule { width: 185px; }
   #loot-table col.c-key { width: 160px; }
 
@@ -3693,6 +3743,7 @@ $titleAndTable = @"
         <option>5000</option>
       </select>
     </label>
+    <button id="resetSort" type="button" class="tb-link" title="Back to the default order: severity (Black first), then newest modified first" hidden>Reset sort</button>
   </div>
   <span class="tb-grow"></span>
   <div class="tb-menu">
