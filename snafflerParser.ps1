@@ -1631,6 +1631,17 @@ $Header = @'
         infoBtn.addEventListener("click", openModal);
         closeBtn.addEventListener("click", closeModal);
 
+        // Job Info: numbers in the browser's format (like the header), SHA256 copy button
+        modal.querySelectorAll("[data-num]").forEach(n => { n.textContent = Number(n.dataset.num).toLocaleString(); });
+        const copySha = document.getElementById("ji-copy-sha");
+        if (copySha) {
+          copySha.addEventListener("click", () => {
+            copyToClipboard(document.getElementById("ji-sha256").textContent.trim());
+            copySha.textContent = "Copied";
+            setTimeout(() => { copySha.textContent = "Copy"; }, 1200);
+          });
+        }
+
         modal.addEventListener("click", (e) => {
           if (e.target === modal) closeModal();
         });
@@ -2248,6 +2259,8 @@ $Header = @'
       // which is wrong for split reports)
       setText("hdr-files", fmt(rowCount));
       SEV_NAMES.forEach((name, s) => setText(`hdr-count-${name.toLowerCase()}`, fmt(totalBySev[s])));
+      setText("ji-findings", fmt(rowCount));
+      SEV_NAMES.forEach((name, s) => setText(`ji-count-${name.toLowerCase()}`, fmt(totalBySev[s])));
 
       const pct = rowCount ? Math.floor(done * 100 / rowCount) : 0;
       setText("hdr-reviewed-count", `${fmt(done)}/${fmt(rowCount)} (${pct}%)`);
@@ -3348,6 +3361,70 @@ $css = @"
   .modal-close { margin-left: auto; }
   .modal-body { padding: 12px 14px; }
 
+  /* Job Info modal: labelled sections with key/value rows */
+  :root {
+    --ji-line: #343434;
+    --ji-dim: rgba(224, 224, 224, 0.58);
+    --ji-hover: #262626;
+    --ji-sev-black: #e0e0e0;
+  }
+  html[data-theme="light"] {
+    --ji-line: #d6d6d6;
+    --ji-dim: rgba(0, 0, 0, 0.55);
+    --ji-hover: #e9e9e9;
+    --ji-sev-black: #111;
+  }
+  .modal.ji-modal { width: min(700px, 95vw); border-radius: 6px; }
+  .ji-modal .modal-header { padding: 10px 14px; }
+  .ji-modal .modal-title { font-size: 15px; }
+  .ji-modal .modal-body { padding: 4px 16px 14px; }
+  .ji-modal .modal-close { margin: 0 0 0 auto; padding: 6px 12px; border-radius: 4px; }
+  .ji-modal button:hover,
+  .ji-modal button:active { transform: none; }
+
+  .ji-sec { padding: 12px 0 4px; }
+  .ji-sec + .ji-sec { border-top: 1px solid var(--ji-line); }
+  .ji-sec h3 {
+    margin: 0 0 8px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--ji-dim);
+  }
+  .ji-kv {
+    display: grid;
+    grid-template-columns: 120px minmax(0, 1fr);
+    gap: 6px 14px;
+    margin: 0;
+    font-size: 13px;
+  }
+  .ji-kv dt { color: var(--ji-dim); }
+  .ji-kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+  .ji-mono { font-family: Consolas, "Cascadia Mono", Menlo, monospace; font-size: 12.5px; }
+  .ji-sub { font-size: 12px; color: var(--ji-dim); }
+
+  .ji-modal .ji-copy {
+    margin: 0 0 0 8px;
+    padding: 1px 8px;
+    border: 1px solid var(--ji-line);
+    border-radius: 3px;
+    background: none;
+    color: rgb(106, 145, 230);
+    font-size: 11px;
+    vertical-align: 1px;
+  }
+  .ji-modal .ji-copy:hover { background: var(--ji-hover); }
+
+  .ji-kv dd.ji-sevs { display: flex; flex-wrap: wrap; gap: 2px 14px; font-variant-numeric: tabular-nums; }
+  .ji-s-black  { color: var(--ji-sev-black); }
+  .ji-s-red    { color: #ff6b6b; }
+  .ji-s-yellow { color: #f1c40f; }
+  .ji-s-green  { color: #2ecc71; }
+  html[data-theme="light"] .ji-s-red    { color: #d63031; }
+  html[data-theme="light"] .ji-s-yellow { color: #b58f00; }
+  html[data-theme="light"] .ji-s-green  { color: #1e8e4e; }
+
   /* Search highlights */
   mark.hit {
     padding: 0 2px;
@@ -3592,35 +3669,62 @@ if ($baseInfo.Snaffler_Duration) {
   try { $durationObj = [TimeSpan]::Parse($baseInfo.Snaffler_Duration) } catch { $durationObj = $null }
 }
 
-# ---- Ordered modal content (controls display order) ----
-$baseInfoForModal = [pscustomobject]@{
-  'Input file'        = $baseInfo.Snaffler_File
-  'SHA256'            = $baseInfo.SHA256
-  'Computer'          = $baseInfo.Snaffler_ComputerName
-  'User'              = $baseInfo.Snaffler_User
+# ---- Job Info modal: Snaffler run / Input file / Report ----
+function ConvertTo-HtmlText([object]$Value) { [System.Net.WebUtility]::HtmlEncode([string]$Value) }
 
-  'Started'           = (Format-TimePrettyUtc $baseInfo.Snaffler_StartTime)
-  'Finished'          = if ($null -ne $finishedObj) { Format-TimePrettyUtc $finishedObj } else { '-' }
-  'Snaffler duration' = if ($null -ne $durationObj) { Format-DurationPretty $durationObj } else { '-' }
-
-  'Report generated'  = (Format-TimePrettyUtc $baseInfo.Report_GeneratedUtc)
-  'Parser duration'   = (Format-DurationPretty $baseInfo.Parser_Duration)
+$jiAccount  = if ($baseInfo.Snaffler_User) { "$($baseInfo.Snaffler_Domain)\$($baseInfo.Snaffler_User)" } else { '-' }
+$jiHost     = if ($baseInfo.Snaffler_Host) { $baseInfo.Snaffler_Host } else { '-' }
+$jiStarted  = if ($baseInfo.Snaffler_StartTime) { Format-TimePrettyUtc $baseInfo.Snaffler_StartTime } else { '-' }
+$jiFinished = if ($null -ne $finishedObj) { ConvertTo-HtmlText (Format-TimePrettyUtc $finishedObj) }
+              else { '- <span class="ji-sub">(not in the log: the job was stopped or is still running)</span>' }
+$jiDuration = if ($null -ne $durationObj) { Format-DurationPretty $durationObj } else { '-' }
+$jiParser   = if ($baseInfo.Parser_Duration.TotalSeconds -lt 1) { '<1s' } else { Format-DurationPretty $baseInfo.Parser_Duration }
+$jiShares   = "<span data-num=""$($baseInfo.Share_Count)"">$($baseInfo.Share_Count)</span>"
+if ($baseInfo.Share_Count -gt 0) {
+  $jiShares += " on <span data-num=""$($baseInfo.Share_HostCount)"">$($baseInfo.Share_HostCount)</span> host$(if ($baseInfo.Share_HostCount -ne 1) { 's' })"
 }
 
-$inputInfoInner = $baseInfoForModal | ConvertTo-Html -As List -Fragment
-
-
-
-
+# Finding counts are filled in by the page from this report's data (like the header numbers)
 $inputInfo = @"
 <div id="input-info-modal" class="modal-overlay" aria-hidden="true">
-  <div class="modal">
+  <div class="modal ji-modal" role="dialog" aria-labelledby="ji-title">
     <div class="modal-header">
-      <div class="modal-title">Input Information</div>
+      <div class="modal-title" id="ji-title">Job Info</div>
       <button id="modal-close" class="modal-close" type="button">Close</button>
     </div>
     <div class="modal-body">
-      $inputInfoInner
+      <section class="ji-sec">
+        <h3>Snaffler run</h3>
+        <dl class="ji-kv">
+          <dt>Account</dt><dd class="ji-mono">$(ConvertTo-HtmlText $jiAccount)</dd>
+          <dt>Host</dt><dd class="ji-mono">$(ConvertTo-HtmlText $jiHost)</dd>
+          <dt>Started</dt><dd>$(ConvertTo-HtmlText $jiStarted)</dd>
+          <dt>Finished</dt><dd>$jiFinished</dd>
+          <dt>Duration</dt><dd>$(ConvertTo-HtmlText $jiDuration)</dd>
+          <dt>Log errors</dt><dd><span data-num="$($baseInfo.Snaffler_ErrorLines)">$($baseInfo.Snaffler_ErrorLines)</span> <span class="ji-sub">[Error] lines in the Snaffler log</span></dd>
+        </dl>
+      </section>
+      <section class="ji-sec">
+        <h3>Input file</h3>
+        <dl class="ji-kv">
+          <dt>File</dt><dd>$safeInputName <span class="ji-sub">($(ConvertTo-HtmlText (Format-FileSize $baseInfo.Input_Size)))</span></dd>
+          <dt>SHA256</dt><dd><span class="ji-mono" id="ji-sha256">$(ConvertTo-HtmlText $baseInfo.SHA256)</span><button type="button" class="ji-copy" id="ji-copy-sha" title="Copy SHA256">Copy</button></dd>
+        </dl>
+      </section>
+      <section class="ji-sec">
+        <h3>Report</h3>
+        <dl class="ji-kv">
+          <dt>Findings</dt><dd><strong id="ji-findings">$filesum</strong></dd>
+          <dt>Severity</dt><dd class="ji-sevs">
+            <span class="ji-s-black">Black <span id="ji-count-black">$blackscount</span></span>
+            <span class="ji-s-red">Red <span id="ji-count-red">$redscount</span></span>
+            <span class="ji-s-yellow">Yellow <span id="ji-count-yellow">$yellowscount</span></span>
+            <span class="ji-s-green">Green <span id="ji-count-green">$greenscount</span></span>
+          </dd>
+          <dt>Shares</dt><dd>$jiShares</dd>
+          <dt>Generated</dt><dd>$(ConvertTo-HtmlText (Format-TimePrettyUtc $baseInfo.Report_GeneratedUtc)) <span class="ji-sub">(parser $(ConvertTo-HtmlText $jiParser))</span></dd>
+        </dl>
+      </section>
     </div>
   </div>
 </div>
@@ -3708,13 +3812,15 @@ if (!(Test-Path -LiteralPath $inpath -PathType Leaf)) {
 
 		$firstLine = Get-Content -LiteralPath $inpath -TotalCount 1
 
-		# Define the regular expression pattern to extract Computername, User and timestamp
-		$pattern = '\[(?<machine>.*?)\\(?<user>.*?)@.*?\]\s+(?<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z)'
+		# Every line starts with "[DOMAIN\user@HOST]<tab>timestamp": the account Snaffler ran as
+		# (DOMAIN is the computer name for local accounts) and the computer it ran on
+		$pattern = '\[(?<domain>[^\\\]]*)\\(?<user>[^@\]]*)@(?<host>[^\]]*)\]\s+(?<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z)'
 
 
 		if ($firstLine -match $pattern) {
-			$baseInfo | Add-Member -NotePropertyName Snaffler_ComputerName -NotePropertyValue $matches['machine']
+			$baseInfo | Add-Member -NotePropertyName Snaffler_Domain -NotePropertyValue $matches['domain']
 			$baseInfo | Add-Member -NotePropertyName Snaffler_User -NotePropertyValue $matches['user']
+			$baseInfo | Add-Member -NotePropertyName Snaffler_Host -NotePropertyValue $matches['host']
 			$baseInfo | Add-Member -NotePropertyName Snaffler_StartTime -NotePropertyValue $matches['timestamp']
 		}
 
@@ -3731,6 +3837,7 @@ if (!(Test-Path -LiteralPath $inpath -PathType Leaf)) {
 # made from script is expensive (~20 us measured), which made this loop ~4x slower.
 # Each [File] line becomes one object; the loop's output is collected into $files.
 $findingId = 0
+$errorLines = 0
 $files = @(foreach ($raw in [System.IO.File]::ReadLines($inPath)) {
 
         # Split on tab; keep empties (important because the snaffler output file has blank columns)
@@ -3824,7 +3931,20 @@ $files = @(foreach ($raw in [System.IO.File]::ReadLines($inPath)) {
             }
             continue
         }
+
+        # Counted for the Job Info modal (e.g. "Failure parsing \\host\share\key.pem")
+        if ($typ -eq "[Error]") { $errorLines++ }
 })
+
+# Job Info: log errors, input size, shares and the hosts they are on (\\host\share)
+$shareHosts = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($shareUnc in $sharesSet) {
+    if ($shareUnc -match '^\\\\([^\\]+)\\') { [void]$shareHosts.Add($Matches[1]) }
+}
+$baseInfo | Add-Member -NotePropertyName Snaffler_ErrorLines -NotePropertyValue $errorLines
+$baseInfo | Add-Member -NotePropertyName Input_Size -NotePropertyValue $inputFile.Length
+$baseInfo | Add-Member -NotePropertyName Share_Count -NotePropertyValue $sharesSet.Count
+$baseInfo | Add-Member -NotePropertyName Share_HostCount -NotePropertyValue $shareHosts.Count
 
 $shares = $sharesSet |
     ForEach-Object { [PsCustomObject]@{ unc = $_ } } |
