@@ -63,6 +63,7 @@
 	.LINK
 	https://github.com/zh54321/snaffler_parser
 #>
+[CmdletBinding()]
 Param (
 	[String]
 	$in = 'snafflerout.txt',
@@ -89,18 +90,6 @@ Param (
 	[switch]
 	$help
 )
-
-# Resolve input file path
-if ([System.IO.Path]::IsPathRooted($in)) {
-    # Absolute path provided
-    $inPath = $in
-} else {
-    # Relative path or filename only → current directory
-    $inPath = Join-Path -Path (Get-Location) -ChildPath $in
-}
-
-# Normalize (removes .\, ..\, etc.)
-$inPath = [System.IO.Path]::GetFullPath($inPath)
 
 # 5.1 writes a "#TYPE ..." header unless -NoTypeInformation is passed;
 # PowerShell 7 omits it by default and 7.7+ warns that the switch is obsolete.
@@ -161,36 +150,86 @@ function Format-DurationPretty {
     return ($parts -join " ")
 }
 
+function Start-CliStage([string]$Label, [string]$Text) {
+    $script:activeCliStage = $Label
+    if ($VerbosePreference -eq 'Continue') {
+        Write-Host "[$Label] $Text ..."
+    } else {
+        Write-Host "[$Label] $Text ... " -NoNewline
+    }
+}
+
+function Complete-CliStage {
+    if ($VerbosePreference -eq 'Continue') {
+        Write-Host "[$script:activeCliStage] done" -ForegroundColor Green
+    } else {
+        Write-Host 'done' -ForegroundColor Green
+    }
+    $script:activeCliStage = $null
+}
+
+function Format-FileSize([long]$Bytes) {
+    if ($Bytes -ge 1GB) { return ('{0:0.##} GB' -f ($Bytes / 1GB)) }
+    if ($Bytes -ge 1MB) { return ('{0:0.##} MB' -f ($Bytes / 1MB)) }
+    if ($Bytes -ge 1KB) { return ('{0:0.##} KB' -f ($Bytes / 1KB)) }
+    return "$Bytes bytes"
+}
+
+function Add-ReportFile([string]$Path, [string]$Format) {
+    $script:reportFiles.Add([pscustomobject]@{ Format = $Format; Path = $Path })
+    Write-Verbose "Saved: $Path"
+}
+
+function Write-ReportFiles {
+    if ($script:reportsListed -or $script:reportFiles.Count -eq 0) { return }
+    Write-Host ''
+    Write-Host "Reports saved in $($PWD.Path):"
+    $formatOrder = @{ HTML = 0; CSV = 1; TXT = 2; JSON = 3; Shares = 4; GridView = 5 }
+    foreach ($report in ($script:reportFiles | Sort-Object { $formatOrder[$_.Format] }, Path)) {
+        Write-Host ('  {0,-8} {1}' -f $report.Format, $report.Path)
+    }
+    $script:reportsListed = $true
+}
+
+function Write-FindingsSummary {
+    Write-Host ''
+    Write-Host ("[+] Findings: {0:N0} | " -f $filesum) -NoNewline
+    Write-Host ("Black: {0:N0}" -f $blackscount) -ForegroundColor DarkGray -NoNewline
+    Write-Host ' | ' -NoNewline
+    Write-Host ("Red: {0:N0}" -f $redscount) -ForegroundColor Red -NoNewline
+    Write-Host ' | ' -NoNewline
+    Write-Host ("Yellow: {0:N0}" -f $yellowscount) -ForegroundColor Yellow -NoNewline
+    Write-Host ' | ' -NoNewline
+    Write-Host ("Green: {0:N0}" -f $greenscount) -ForegroundColor Green
+    Write-Host ("[+] Shares: {0:N0}" -f $shareCount)
+}
+
 
 
 function gridview($action){
 	if ($action -eq "load") {
 		# Default: the file -gridview writes for this input (<input name without extension>_loot_gridview.csv)
 		$gridPath = if ($gridin) { $gridin } else { "$([System.IO.Path]::GetFileNameWithoutExtension($inPath))_loot_gridview.csv" }
-		write-host "[*] Loading stored Gridview file: $gridPath"
+		Write-Host "  CSV     $gridPath"
 		if (!(Test-Path -LiteralPath $gridPath -PathType Leaf)) {
-			write-host "[-] Gridview file not found $gridPath use -gridin to specify the CSV file"
-			exit
+			throw "GridView CSV not found: $gridPath. Use -gridin to specify the CSV file."
 		}
-		write-host "[*] Starting Gridview (opens in background)"
+		Write-Host ''
+		Write-Host '[GridView] Opening saved findings. Select rows to browse in Explorer++.'
 		$passthruobjec = Import-Csv -LiteralPath $gridPath -Encoding UTF8 |  Out-GridView -Title "FullView" -PassThru
 
 	} elseif ($action -eq "start") {
-		write-host "[*] Writing Gridview output file for further use"
-		$fulloutput | Export-Csv -Path "$($outputname)_loot_gridview.csv" -Encoding UTF8 @csvTypeParam
-		write-host "[*] Starting Gridview (opens in background)"
+		Write-Host ''
+		Write-Host '[GridView] Opening findings. Select rows to browse in Explorer++.'
 		$passthruobjec = $fulloutput | Out-GridView -Title "FullView" -PassThru
 	}
 	$countpassthruobjec = $passthruobjec | Measure-Object -Line -Property unc
 	if ($countpassthruobjec.lines -ge 1) {
-		if (!(Test-Path -Path $explorerpp -PathType Leaf)) {
-			write-host "[-] Explorer++ not found at $explorerpp use -explorerpp to specify the exe file"
-			exit
+		if (!(Test-Path -LiteralPath $explorerpp -PathType Leaf)) {
+			throw "Explorer++ not found: $explorerpp. Use -explorerpp to specify the executable."
 		} else {
-			write-host "[-] Explorer++ found at $explorerpp"
-			write-host "[*] Found $($countpassthruobjec.lines) object. Trying to open them in Explorer++ "
-			write-host "[i] Start the script in console window runas ... /netonly to access the files as different user"
-			write-host "[i] Disables the 'Allow multiple instance' in Explorer++ to open multiple location in tabs "
+			Write-Host ("[Explorer++] Opening {0:N0} selected locations." -f $countpassthruobjec.lines)
+			Write-Host '[i] Use runas /netonly for a different user; disable multiple instances for tabs.'
 			foreach ($path in $passthruobjec.unc) {
 				$pathtoopen = (Split-Path -Path $path -Parent)
 				# Danger danger Invoke-Expression
@@ -199,10 +238,8 @@ function gridview($action){
 			}
 		}
 	} else {
-		write-host "[!] No PassThru object found"
+		Write-Host '[GridView] Closed without selecting any findings.'
 	}
-	write-host "[*] Exiting"
-	exit
 }
 
 
@@ -348,19 +385,17 @@ function explorerpp($objects) {
     # Load or create config.xml
     # -----------------------------
     if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
-        Write-Host "[*] Explorer++ config.xml not found. Creating default at: $configPath"
-        $defaultConfig | Out-File -FilePath $configPath -Encoding UTF8
+        Write-Verbose "Creating Explorer++ config: $configPath"
+        $defaultConfig | Out-File -LiteralPath $configPath -Encoding UTF8
     } else {
-        Write-Host "[*] Found Explorer++ config.xml: $configPath"
+        Write-Verbose "Using Explorer++ config: $configPath"
     }
 
     # Load XML
     try {
         $xmlfile = [xml](Get-Content -LiteralPath $configPath)
     } catch {
-        Write-Host "[-] Failed to read XML at $configPath"
-        Write-Host "    $($_.Exception.Message)"
-        exit
+        throw "Failed to read Explorer++ config at ${configPath}: $($_.Exception.Message)"
     }
 
     # -----------------------------
@@ -378,11 +413,11 @@ function explorerpp($objects) {
         [void]$showBm.SetAttribute("name", "ShowBookmarksToolbar")
         $showBm.InnerText = "yes"
         [void]$settingsNode.AppendChild($showBm)
-        Write-Host "[*] Added Setting ShowBookmarksToolbar=yes"
+        Write-Verbose 'Enabled the Explorer++ bookmarks toolbar.'
     } else {
         if ($showBm.InnerText -ne "yes") {
             $showBm.InnerText = "yes"
-            Write-Host "[*] Updated Setting ShowBookmarksToolbar=yes"
+            Write-Verbose 'Enabled the Explorer++ bookmarks toolbar.'
         }
     }
 
@@ -405,13 +440,13 @@ function explorerpp($objects) {
         [void]$toolbarNode.SetAttribute("DateModifiedLow", "3561811627")
         [void]$toolbarNode.SetAttribute("DateModifiedHigh", "3561811627")
         [void]$bmRoot.AppendChild($toolbarNode)
-        Write-Host "[*] Created BookmarksToolbar container"
+        Write-Verbose 'Created the Explorer++ bookmarks toolbar container.'
     }
 
     # -----------------------------
     # Delete existing bookmarks ONLY under BookmarksToolbar
     # -----------------------------
-    Write-Host "[*] Deleting existing bookmarks in BookmarksToolbar"
+    Write-Verbose 'Replacing bookmarks in the Explorer++ bookmarks toolbar.'
     $existing = $toolbarNode.SelectNodes("./Bookmark")
     foreach ($node in @($existing)) {
         [void]$toolbarNode.RemoveChild($node)
@@ -485,33 +520,31 @@ function explorerpp($objects) {
     # -----------------------------
     try {
         $xmlfile.Save($configPath)
-        Write-Host "[+] Added $counterhosts bookmark-folders with $counteruncstats bookmarks"
-        Write-Host "[+] Saved: $configPath"
+        Write-Verbose "Saved $counteruncstats bookmarks across $counterhosts hosts: $configPath"
     } catch {
-        Write-Host "[-] Failed to save XML: $($_.Exception.Message)"
-        exit
+        throw "Failed to save Explorer++ config: $($_.Exception.Message)"
     }
 }
 
 
 # Function to export as CSV
 function exportcsv($object ,$name){
-	write-host "[*] Storing: $($outputname)_loot_$($name).csv"
 	# The parsed objects already hold exactly the export columns, in order
-	$object | Export-Csv -Path "$($outputname)_loot_$($name).csv" -Encoding UTF8 @csvTypeParam
+	$object | Export-Csv -LiteralPath "$($outputname)_loot_$($name).csv" -Encoding UTF8 @csvTypeParam
+	Add-ReportFile "$($outputname)_loot_$($name).csv" 'CSV'
 }
 
 # Function to export as TXT
 function exporttxt($object ,$name){
-	write-host "[*] Storing: $($outputname)_loot_$($name).txt"
-	$object | Format-Table severity,rule,keyword,modified,extension,unc,content -AutoSize | Out-String -Width 10000 | Out-File -FilePath "$($outputname)_loot_$($name).txt" -Encoding UTF8
+	$object | Format-Table severity,rule,keyword,modified,extension,unc,content -AutoSize | Out-String -Width 10000 | Out-File -LiteralPath "$($outputname)_loot_$($name).txt" -Encoding UTF8
+	Add-ReportFile "$($outputname)_loot_$($name).txt" 'TXT'
 }
 
 # Function to export as JSON
 function exportjson($object ,$name){
-	write-host "[*] Storing: $($outputname)_loot_$($name).json"
 	# -InputObject @(...) keeps a JSON array even for a single finding (piping one object gives {...})
-	ConvertTo-Json -InputObject @($object) -Depth 50 | Out-File -FilePath "$($outputname)_loot_$($name).json" -Encoding UTF8
+	ConvertTo-Json -InputObject @($object) -Depth 50 | Out-File -LiteralPath "$($outputname)_loot_$($name).json" -Encoding UTF8
+	Add-ReportFile "$($outputname)_loot_$($name).json" 'JSON'
 }
 
 # Function to export as HTML
@@ -704,6 +737,7 @@ $Header = @'
     // Remember which rows changed and save shortly after (batches quick successive changes)
     function queueSaveMarks(rowIndexes) {
       for (const i of rowIndexes) dirtyRows.add(i);
+      syncFacetMarks(rowIndexes);
       clearTimeout(progressSaveTimer);
       progressSaveTimer = setTimeout(saveProgressNow, 150);
     }
@@ -720,6 +754,7 @@ $Header = @'
       }
       saveProgressNow();
       lastBulk = null;
+      syncFacetMarks(null);
 
       // refresh UI
       page = 1;
@@ -790,6 +825,9 @@ $Header = @'
     const rowSevRank = new Uint16Array(rowCount); // Black=0 .. Green=3, unknown=999
     const rowYear = new Array(rowCount);          // "2024" or "(unknown)"
     const rowExtKey = new Array(rowCount);        // lower-case extension or "(no ext)"
+    const facetYearKeys = [], facetExtensionKeys = [];
+    const facetYearIds = new Map(), facetExtensionIds = new Map();
+    const facetYearRows = new Uint32Array(rowCount), facetExtensionRows = new Uint32Array(rowCount);
 
     for (let i = 0; i < rowCount; i++) {
       const r = data[i];
@@ -798,6 +836,16 @@ $Header = @'
       rowYear[i] = getYear(r.modified);
       const e = (r.extension || "").toLowerCase().trim();
       rowExtKey[i] = e ? e : "(no ext)";
+      if (!facetYearIds.has(rowYear[i])) {
+        facetYearIds.set(rowYear[i], facetYearKeys.length);
+        facetYearKeys.push(rowYear[i]);
+      }
+      if (!facetExtensionIds.has(rowExtKey[i])) {
+        facetExtensionIds.set(rowExtKey[i], facetExtensionKeys.length);
+        facetExtensionKeys.push(rowExtKey[i]);
+      }
+      facetYearRows[i] = facetYearIds.get(rowYear[i]);
+      facetExtensionRows[i] = facetExtensionIds.get(rowExtKey[i]);
     }
 
     // Share (\\host\share) per row as a numeric id. Keys are lower-case because Windows host
@@ -844,6 +892,265 @@ $Header = @'
         rowSearchText = data.map(r => `${r.unc || ""} ${r.rule || ""} ${r.keyword || ""} ${r.content || ""}`.toLowerCase());
       }
       return rowSearchText;
+    }
+
+    // Dynamic filter counts run separately from table filtering/sorting.
+    // Numeric columns are transferred once; search text is sent lazily in small chunks.
+    const facetTargets = {
+      severity: new Map(), year: new Map(), extension: new Map(), share: new Map(), status: new Map()
+    };
+    const facetNumberFormat = new Intl.NumberFormat();
+    let facetWorker = null, facetWorkerUrl = null, facetWorkerReady = false, facetUnavailable = false;
+    let facetRevision = 0, facetMarksRevision = 0, facetLastRequest = null, facetCounts = null;
+    let facetTextOffset = 0, facetTextInFlight = false, facetTextTimer = null;
+
+    function facetCountWorkerMain() {
+      let columns = null, texts = null, textsReady = false, pending = null, job = null, scheduled = false;
+      const tasks = new MessageChannel();
+      tasks.port1.onmessage = step;
+      function schedule() {
+        if (!scheduled) {
+          scheduled = true;
+          tasks.port2.postMessage(null);
+        }
+      }
+      function step() {
+        scheduled = false;
+        if (!columns || !pending || (pending.query && !textsReady)) return;
+        if (!job) {
+          job = {
+            request: pending, offset: 0,
+            counts: {
+              severity: new Uint32Array(4), year: new Uint32Array(columns.yearCount),
+              extension: new Uint32Array(columns.extensionCount), share: new Uint32Array(columns.shareCount),
+              status: new Uint32Array(2)
+            }
+          };
+        }
+        const request = job.request, counts = job.counts;
+        const end = Math.min(job.offset + 32768, columns.flags.length);
+        for (let i = job.offset; i < end; i++) {
+          const severity = columns.severity[i], year = columns.year[i], extension = columns.extension[i];
+          const share = columns.share[i], flags = columns.flags[i];
+          let fail = 0;
+          if (!request.severity[severity]) fail |= 1;
+          if (!request.year[year]) fail |= 2;
+          if (!request.extension[extension]) fail |= 4;
+          if (!request.share[share]) fail |= 8;
+          if ((request.flaggedOnly && !(flags & 1)) || (request.hideReviewed && (flags & 2))) fail |= 16;
+          // No single self-excluding facet can rescue a row that fails two groups.
+          if (fail && (fail & (fail - 1))) continue;
+          if (request.query && !texts[i].includes(request.query)) continue;
+          if (!(fail & ~1) && severity < 4) counts.severity[severity]++;
+          if (!(fail & ~2)) counts.year[year]++;
+          if (!(fail & ~4)) counts.extension[extension]++;
+          if (!(fail & ~8)) counts.share[share]++;
+          if (!(fail & 15)) {
+            if (flags & 1) counts.status[0]++;
+            if (flags & 2) counts.status[1]++;
+          }
+        }
+        job.offset = end;
+        if (end < columns.flags.length) {
+          schedule(); // Yield so newer filters or review marks can cancel this calculation.
+        } else {
+          const revision = request.revision;
+          job = null;
+          pending = null;
+          postMessage({ type: "counts", revision, counts }, Object.values(counts).map(a => a.buffer));
+        }
+      }
+      onmessage = function(event) {
+        const message = event.data;
+        if (message.type === "init") {
+          columns = message.columns;
+          textsReady = columns.flags.length === 0;
+          postMessage({ type: "ready" });
+        } else if (message.type === "request") {
+          pending = message;
+          job = null;
+          schedule();
+        } else if (message.type === "cancel") {
+          pending = null;
+          job = null;
+        } else if (message.type === "marks") {
+          pending = null;
+          job = null;
+          if (message.reset) columns.flags.fill(0);
+          else for (let p = 0; p < message.changes.length; p += 2) {
+            columns.flags[message.changes[p]] = message.changes[p + 1];
+          }
+        } else if (message.type === "texts") {
+          if (!texts) texts = new Array(columns.flags.length);
+          for (let i = 0; i < message.texts.length; i++) texts[message.start + i] = message.texts[i];
+          textsReady = message.end === columns.flags.length;
+          postMessage({ type: "texts-accepted", end: message.end });
+          if (textsReady) schedule();
+        }
+      };
+    }
+
+    function setFacetStatus(state) {
+      const status = document.getElementById("facet-count-status");
+      if (!status) return;
+      status.dataset.state = state;
+      const text = state === "updating" ? "Updating counts\u2026" : state === "unavailable" ? "Counts unavailable" : "";
+      if (status.textContent !== text) status.textContent = text;
+      status.title = state === "unavailable" ? "This browser could not calculate filter counts. Filtering is still available." : "";
+      document.getElementById("filter-menu").setAttribute("aria-busy", state === "updating" ? "true" : "false");
+    }
+
+    function paintFacetTarget(group, key, target) {
+      const value = facetCounts ? facetCounts[group][key] : null;
+      const text = value === null ? (facetUnavailable ? "(\u2014)" : "(\u2026)") : "(" + facetNumberFormat.format(value) + ")";
+      if (target.node.textContent !== text) target.node.textContent = text;
+      target.label.classList.toggle("facet-zero", value === 0);
+    }
+
+    function addFacetCount(label, group, key, node) {
+      node = node || document.createElement("span");
+      node.classList.add("facet-count");
+      node.dataset.facet = group;
+      node.dataset.key = String(key);
+      node.title = group === "status"
+        ? "Matching findings, ignoring both status filters."
+        : "Matching findings, ignoring selections in this filter group.";
+      if (!node.parentNode) label.appendChild(node);
+      const target = { node, label };
+      facetTargets[group].set(key, target);
+      paintFacetTarget(group, key, target);
+    }
+
+    function disableFacetCounts(error) {
+      console.warn("Filter counts unavailable:", error);
+      if (facetWorker) facetWorker.terminate();
+      if (facetWorkerUrl) URL.revokeObjectURL(facetWorkerUrl);
+      facetWorker = null;
+      facetWorkerUrl = null;
+      facetUnavailable = true;
+      facetCounts = null;
+      clearTimeout(facetTextTimer);
+      for (const [group, targets] of Object.entries(facetTargets)) {
+        for (const [key, target] of targets) paintFacetTarget(group, key, target);
+      }
+      setFacetStatus("unavailable");
+    }
+
+    function startFacetWorker() {
+      try {
+        const blob = new Blob(["(" + facetCountWorkerMain.toString() + ")()"], { type: "text/javascript" });
+        facetWorkerUrl = URL.createObjectURL(blob);
+        facetWorker = new Worker(facetWorkerUrl);
+        facetWorker.onerror = event => { event.preventDefault(); disableFacetCounts(event.message); };
+        facetWorker.onmessageerror = () => disableFacetCounts("Could not read the worker response.");
+        facetWorker.onmessage = event => {
+          if (facetUnavailable) return;
+          const message = event.data;
+          if (message.type === "ready") {
+            facetWorkerReady = true;
+            URL.revokeObjectURL(facetWorkerUrl);
+            facetWorkerUrl = null;
+            pumpFacetSearchText();
+          } else if (message.type === "texts-accepted") {
+            facetTextOffset = message.end;
+            facetTextInFlight = false;
+            pumpFacetSearchText();
+          } else if (message.type === "counts" && message.revision === facetRevision) {
+            facetCounts = message.counts;
+            for (const [group, targets] of Object.entries(facetTargets)) {
+              for (const [key, target] of targets) paintFacetTarget(group, key, target);
+            }
+            setFacetStatus("ready");
+          }
+        };
+        const severity = new Uint16Array(rowCount), flags = new Uint8Array(rowCount);
+        for (let i = 0; i < rowCount; i++) {
+          // Match table filtering exactly, including unknown/noncanonical severities.
+          const rank = DEFAULT_SEVERITIES.indexOf(data[i].severity);
+          severity[i] = rank < 0 ? 4 : rank;
+          flags[i] = (data[i].check ? 1 : 0) | (data[i].done ? 2 : 0);
+        }
+        const share = rowShareId.slice();
+        facetWorker.postMessage({
+          type: "init", columns: {
+            severity, flags, share, year: facetYearRows, extension: facetExtensionRows,
+            yearCount: facetYearKeys.length, extensionCount: facetExtensionKeys.length, shareCount: shares.length
+          }
+        }, [severity.buffer, flags.buffer, share.buffer, facetYearRows.buffer, facetExtensionRows.buffer]);
+        return true;
+      } catch (error) {
+        disableFacetCounts(error);
+        return false;
+      }
+    }
+
+    function pumpFacetSearchText() {
+      if (!facetWorkerReady || facetUnavailable || facetTextInFlight || facetTextTimer !== null ||
+          facetTextOffset >= rowCount || !facetLastRequest || !facetLastRequest.query) return;
+      facetTextTimer = setTimeout(() => {
+        facetTextTimer = null;
+        if (facetUnavailable || !facetLastRequest || !facetLastRequest.query) return;
+        const source = getSearchText(), start = facetTextOffset;
+        let end = start, characters = 0;
+        // Bound each structured clone; acknowledge it before sending another chunk.
+        do { characters += source[end++].length; }
+        while (end < rowCount && end - start < 2048 && characters < 262144);
+        try {
+          facetTextInFlight = true;
+          facetWorker.postMessage({ type: "texts", start, end, texts: source.slice(start, end) });
+        } catch (error) { disableFacetCounts(error); }
+      }, 0);
+    }
+
+    function invalidateFacetCounts() {
+      facetRevision++;
+      facetLastRequest = null;
+      if (facetWorker) {
+        try { facetWorker.postMessage({ type: "cancel" }); }
+        catch (error) { disableFacetCounts(error); }
+      }
+      if (!facetUnavailable) setFacetStatus("updating");
+    }
+
+    function syncFacetMarks(rowIndexes) {
+      facetMarksRevision++;
+      if (!facetWorker || facetUnavailable) return; // Initial flags will include these changes.
+      try {
+        if (rowIndexes === null) facetWorker.postMessage({ type: "marks", reset: true });
+        else {
+          const changes = new Uint32Array(rowIndexes.length * 2);
+          let p = 0;
+          for (const i of rowIndexes) {
+            changes[p++] = i;
+            changes[p++] = (data[i].check ? 1 : 0) | (data[i].done ? 2 : 0);
+          }
+          facetWorker.postMessage({ type: "marks", changes }, [changes.buffer]);
+        }
+      } catch (error) { disableFacetCounts(error); }
+    }
+
+    function requestFacetCounts() {
+      if (facetUnavailable) return;
+      if (!facetWorker && !startFacetWorker()) return;
+      const enabled = (keys, selected) => Uint8Array.from(keys, key => !selected || selected.has(key) ? 1 : 0);
+      const request = {
+        type: "request", severity: enabled(DEFAULT_SEVERITIES, selectedSeverities),
+        year: enabled(facetYearKeys, selectedYears), extension: enabled(facetExtensionKeys, selectedExtensions),
+        share: shareEnabled.slice(), query: searchQ, flaggedOnly: filterCheckOnly, hideReviewed: filterHideDone,
+        marksRevision: facetMarksRevision
+      };
+      const previous = facetLastRequest;
+      if (previous && previous.query === request.query && previous.flaggedOnly === request.flaggedOnly &&
+          previous.hideReviewed === request.hideReviewed && previous.marksRevision === request.marksRevision &&
+          ["severity", "year", "extension", "share"].every(group =>
+            request[group].every((value, i) => value === previous[group][i]))) return;
+      request.revision = ++facetRevision;
+      facetLastRequest = request;
+      setFacetStatus("updating");
+      try {
+        facetWorker.postMessage(request);
+        pumpFacetSearchText();
+      } catch (error) { disableFacetCounts(error); }
     }
 
     // Text columns: rank every row once per column (collator order, equal values share a rank),
@@ -1006,6 +1313,12 @@ $Header = @'
       return p > 1 ? unc.slice(0, p) : unc;
     }
 
+    function fileUrlFromUNC(unc) {
+      const path = String(unc ?? "");
+      if (!/^\\\\[^\\]+\\[^\\]+/.test(path)) return "";
+      return "file://" + path.slice(2).split("\\").map(encodeURIComponent).join("/");
+    }
+
     // ----------------------------
     // Actions column + clipboard helpers
     // ----------------------------
@@ -1034,10 +1347,11 @@ $Header = @'
     }
 
     function openLink(unc) {
-      const parent = parentOfUNC(unc).replaceAll(" ", "%20");
+      const parent = fileUrlFromUNC(parentOfUNC(unc));
+      if (!parent) return "";
       return `<a class="act act-open"
                 target="_blank"
-                href="file://${parent}/"
+                 href="${parent}/"
                 title="Open folder"
                 aria-label="Open folder">
                 &#x1F4C2;
@@ -1045,10 +1359,11 @@ $Header = @'
     }
 
     function saveLink(unc) {
-      const u = (unc || "").replaceAll(" ", "%20");
+      const u = fileUrlFromUNC(unc);
+      if (!u) return "";
       return `<a class="act act-save"
                 target="_blank"
-                href="file://${u}"
+                 href="${u}"
                 download
                 title="Save file"
                 aria-label="Save file">
@@ -1116,7 +1431,7 @@ $Header = @'
       });
 
       // IMPORTANT: write all checkbox states into JSON blob so saved HTML reloads state
-      dataEl.textContent = JSON.stringify(data);
+      dataEl.textContent = JSON.stringify(data).replace(/<\/script/gi, "<\\/script");
     }
 
     function saveStateToHTML() {
@@ -1353,6 +1668,12 @@ $Header = @'
       resetBtn.id = "resetFilters";
       resetBtn.textContent = "Reset filters";
 
+      const countStatus = document.createElement("span");
+      countStatus.id = "facet-count-status";
+      countStatus.className = "facet-status";
+      countStatus.setAttribute("role", "status");
+      countStatus.setAttribute("aria-live", "polite");
+      topbar.appendChild(countStatus);
       topbar.appendChild(spacer);
       topbar.appendChild(searchInput);
       topbar.appendChild(clearBtn);
@@ -1364,6 +1685,7 @@ $Header = @'
         searchQ = searchInput.value.trim().toLowerCase();
         page = 1;
         clearTimeout(searchTimer);
+        invalidateFacetCounts();
         searchTimer = setTimeout(() => applyAll(), 350);
       });
 
@@ -1425,6 +1747,7 @@ $Header = @'
 
         label.appendChild(cb);
         label.appendChild(document.createTextNode(sev));
+        addFacetCount(label, "severity", DEFAULT_SEVERITIES.indexOf(sev));
         sevList.appendChild(label);
       });
 
@@ -1491,6 +1814,7 @@ $Header = @'
 
         label.appendChild(cb);
         label.appendChild(document.createTextNode(y));
+        addFacetCount(label, "year", facetYearIds.get(y));
         yrList.appendChild(label);
       });
 
@@ -1546,6 +1870,7 @@ $Header = @'
       extList.className = "filter-list threecol";
 
       function renderExtList(filterText = "") {
+        facetTargets.extension.clear();
         extList.innerHTML = "";
         const ft = filterText.trim().toLowerCase();
 
@@ -1571,6 +1896,7 @@ $Header = @'
 
             label.appendChild(cb);
             label.appendChild(document.createTextNode(ext));
+            addFacetCount(label, "extension", facetExtensionIds.get(ext));
             extList.appendChild(label);
           });
       }
@@ -1632,6 +1958,7 @@ $Header = @'
 
       checkOnlyLabel.appendChild(checkOnlyCb);
       checkOnlyLabel.appendChild(document.createTextNode("Show \u2605 (flagged) only"));
+      addFacetCount(checkOnlyLabel, "status", 0);
 
       const hideDoneLabel = document.createElement("label");
       hideDoneLabel.className = "filter-inline";
@@ -1649,6 +1976,7 @@ $Header = @'
 
       hideDoneLabel.appendChild(hideDoneCb);
       hideDoneLabel.appendChild(document.createTextNode("Hide \u2713 (done)"));
+      addFacetCount(hideDoneLabel, "status", 1);
 
       statusList.appendChild(checkOnlyLabel);
       statusList.appendChild(hideDoneLabel);
@@ -1657,7 +1985,7 @@ $Header = @'
       grid.appendChild(statusCard.details);
 
       // Share card: \\host\share with finding counts, noisiest first. All/None apply to the
-      // shares currently listed, so "type a host name, then None listed" hides a whole host.
+      // shares currently listed, so "type a host name, then None" hides a whole host.
       // (plain string compare for ties: localeCompare is slow with tens of thousands of shares)
       const shareOrder = shares.map((_, id) => id)
         .sort((a, b) => (shares[b].count - shares[a].count) ||
@@ -1682,6 +2010,7 @@ $Header = @'
       function renderShareList() {
         const ft = shareFilterInput.value.trim().toLowerCase();
         listedShares = ft ? shareOrder.filter(id => shares[id].key.includes(ft)) : shareOrder;
+        facetTargets.share.clear();
         shareList.innerHTML = "";
 
         for (const id of listedShares.slice(0, SHARE_LIST_MAX)) {
@@ -1691,6 +2020,7 @@ $Header = @'
           const cb = document.createElement("input");
           cb.type = "checkbox";
           cb.checked = shareEnabled[id] === 1;
+          cb.dataset.shareId = String(id);
           cb.addEventListener("change", () => {
             shareEnabled[id] = cb.checked ? 1 : 0;
             page = 1;
@@ -1704,16 +2034,16 @@ $Header = @'
 
           const count = document.createElement("span");
           count.className = "share-count";
-          count.textContent = shares[id].count.toLocaleString();
 
           label.append(cb, name, count);
+          addFacetCount(label, "share", id, count);
           shareList.appendChild(label);
         }
 
         if (listedShares.length > SHARE_LIST_MAX) {
           const more = document.createElement("div");
           more.className = "filter-mini";
-          more.textContent = `... and ${listedShares.length - SHARE_LIST_MAX} more (type to narrow the list; All/None listed include them)`;
+          more.textContent = `... and ${listedShares.length - SHARE_LIST_MAX} more (type to narrow the list; All/None include them)`;
           shareList.appendChild(more);
         }
       }
@@ -1734,12 +2064,12 @@ $Header = @'
       shareActions.className = "filter-actions-row";
 
       const shareAll = document.createElement("button");
-      shareAll.textContent = "All listed";
+      shareAll.textContent = "All";
       shareAll.title = "Show every share in the list above";
       shareAll.addEventListener("click", () => setListedShares(true));
 
       const shareNone = document.createElement("button");
-      shareNone.textContent = "None listed";
+      shareNone.textContent = "None";
       shareNone.title = "Hide every share in the list above";
       shareNone.addEventListener("click", () => setListedShares(false));
 
@@ -1864,6 +2194,7 @@ $Header = @'
     // Filtering + sorting (build view[])
     // ----------------------------
     function applyAll() {
+      requestFacetCounts();
       view = [];
       const searchText = searchQ ? getSearchText() : null;
 
@@ -2023,13 +2354,13 @@ $Header = @'
       // The counters toggle the matching status filter; highlight them while it is on
       const reviewedBtn = document.getElementById("hdr-reviewed");
       if (reviewedBtn) {
-        reviewedBtn.title = SEV_NAMES.map((name, s) => `${name} ${fmt(doneBySev[s])}/${fmt(totalBySev[s])}`).join(" · ") +
-          `\nClick: ${filterHideDone ? "show" : "hide"} reviewed (✓) rows`;
+        reviewedBtn.title = SEV_NAMES.map((name, s) => `${name} ${fmt(doneBySev[s])}/${fmt(totalBySev[s])}`).join(" \u00B7 ") +
+          `\nClick: ${filterHideDone ? "show" : "hide"} reviewed (\u2713) rows`;
         reviewedBtn.classList.toggle("active", filterHideDone);
       }
       const flaggedBtn = document.getElementById("hdr-flagged");
       if (flaggedBtn) {
-        flaggedBtn.title = `Click: ${filterCheckOnly ? "show all rows" : "show flagged (★) rows only"}`;
+        flaggedBtn.title = `Click: ${filterCheckOnly ? "show all rows" : "show flagged (\u2605) rows only"}`;
         flaggedBtn.classList.toggle("active", filterCheckOnly);
       }
 
@@ -2039,7 +2370,7 @@ $Header = @'
         if (data[i].check) viewFlagged++;
       }
       setText("row-count",
-        `Visible files: ${fmt(view.length)} of ${fmt(rowCount)} · ${fmt(viewDone)} reviewed · ${fmt(viewFlagged)} flagged`);
+        `Visible files: ${fmt(view.length)} of ${fmt(rowCount)} \u00B7 ${fmt(viewDone)} reviewed \u00B7 ${fmt(viewFlagged)} flagged`);
     }
 
 
@@ -2201,7 +2532,7 @@ $Header = @'
         event.preventDefault();
       }
 
-      // 1 = toggle ★ (flag), 2 = toggle ✓ (done)
+      // 1 = toggle flag, 2 = toggle done
       if (event.key === "1" || event.key === "2") {
         const tr = active.closest("tr");
         if (!tr) return;
@@ -2243,7 +2574,10 @@ $Header = @'
         queueSaveMarks([i]);
         forgetBulkUndo();
         if ((isCheck && filterCheckOnly) || (isDone && filterHideDone)) applyAll();
-        else updateProgressSummary();
+        else {
+          updateProgressSummary();
+          requestFacetCounts();
+        }
       });
 
       tbody.addEventListener("click", (e) => {
@@ -2656,6 +2990,21 @@ $css = @"
     align-items: center;
     gap: 6px;
     margin-right: 12px;
+  }
+
+  .facet-count {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    opacity: 0.8;
+  }
+
+  .filter-inline.facet-zero { opacity: 0.55; }
+
+  .facet-status {
+    min-width: 11em;
+    font-size: 12px;
+    opacity: 0.75;
   }
 
   .ext-search {
@@ -3078,6 +3427,7 @@ $css = @"
 
 
 # ---------------- HTML skeleton (NO huge table) ----------------
+$safeInputName = [System.Net.WebUtility]::HtmlEncode([string]$baseInfo.Snaffler_File)
 $titleAndTable = @"
 <div id="report-header">
   <div class="hdr-left">
@@ -3086,7 +3436,7 @@ $titleAndTable = @"
       <span class="hdr-name">SnafflerParser Loot Report</span>
     </div>
     <div class="hdr-sub">
-      <span class="hdr-meta">Input: <strong>$($baseInfo.Snaffler_File)</strong></span>
+      <span class="hdr-meta">Input: <strong>$safeInputName</strong></span>
       <span class="hdr-dot">&#8226;</span>
       <span class="hdr-meta">Files: <strong id="hdr-files">$filesum</strong></span>
       <span class="hdr-dot">&#8226;</span>
@@ -3221,7 +3571,6 @@ $json = $json -replace '</script', '<\/script'
 $dataBlob = "<script id='loot-data' type='application/json'>$json</script>"
 
 # ---------------- Compose & write final HTML ----------------
-write-host "[*] Storing: $($outputname)_loot_$($name).html"
 
 # ---- Parse Snaffler Finished + Duration into objects (so we can pretty print consistently) ----
 $finishedObj = $null
@@ -3283,14 +3632,15 @@ $body = "$inputInfo $titleAndTable $dataBlob"
 
 $htmlOutput = ConvertTo-Html -Head $css,$Header -Body $body
 
-$htmlOutput | Out-File -FilePath "$($outputname)_loot_$($name).html" -Encoding UTF8
+$htmlOutput | Out-File -LiteralPath "$($outputname)_loot_$($name).html" -Encoding UTF8
+Add-ReportFile "$($outputname)_loot_$($name).html" 'HTML'
 
 }
 
 
 # Script section-----------------------------------------------------------------------------------
 
-$banner = @"
+$asciiBanner = @"
  ____               __  __ _             ____                          
 / ___| _ __   __ _ / _|/ _| | ___ _ __  |  _ \ __ _ _ __ ___  ___ _ __ 
 \___ \|  _ \ / _  | |_| |_| |/ _ \ '__| | |_) / _  | '__/ __|/ _ \ '__|
@@ -3299,41 +3649,51 @@ $banner = @"
 
 "@
 
-Write-Host $banner -ForegroundColor Cyan
+if ($help) {
+	get-help $MyInvocation.MyCommand.Definition -full
+	return
+}
+
+$script:reportFiles = [System.Collections.Generic.List[object]]::new()
+$script:reportsListed = $false
+$script:activeCliStage = $null
+$ErrorActionPreference = 'Stop'
+
+try {
+Write-Host $asciiBanner -ForegroundColor Cyan
 
 $parserStart = [DateTimeOffset]::UtcNow
 
-# Check if snaffler should be executed
-if ($help) {
-	get-help $MyInvocation.MyCommand.Definition -full
-	exit
-}
+# Resolve the input path once; every input lookup uses the literal path.
+$inPath = if ([System.IO.Path]::IsPathRooted($in)) { $in } else { Join-Path -Path $PWD.Path -ChildPath $in }
+$inPath = [System.IO.Path]::GetFullPath($inPath)
 
 if ($snaffel) {
+	Write-Host '[Snaffler] Running Snaffler ...'
 	.\Snaffler.exe -o snafflerout.txt -s -y
+	if ($LASTEXITCODE -ne 0) { throw "Snaffler failed with exit code $LASTEXITCODE." }
 }
 
 # Check if gridviewfile should be loaded
 if ($gridviewload) {
 	gridview load
+	Write-Host ''
+	Write-Host 'Completed successfully.' -ForegroundColor Green
+	return
 }
 
 # Check snaffler input file and load it
-write-host "[*] Checking input file $inpath"
+Write-Host "  Input   $inPath"
 if (!(Test-Path -LiteralPath $inpath -PathType Leaf)) {
-	write-host "[-] Input file not found $inpath"
-	exit
+	throw "Input file not found: $inPath"
 } else {
-	write-host "[+] Input file exists"
+	$inputFile = Get-Item -LiteralPath $inPath
+	Write-Host "  Size    $(Format-FileSize $inputFile.Length)"
+	Write-Host ''
 
-	#Check if file size is  at least 300 bytes
-	$FileSize = (Get-ChildItem $inpath).Length / 1014
-	$FileSizeRound = [math]::Round($FileSize,2)
-
-	if ($FileSizeRound -ge 0.3) {
-		write-host "[+] Input file is $FileSizeRound KB"
-		write-host "[*] Importing data from file"
-		$outputname = (Get-Item $inpath).BaseName
+	if ($inputFile.Length -ge 300) {
+		Start-CliStage '1/3' 'Parsing findings and shares'
+		$outputname = $inputFile.BaseName
 
 		# Share container (findings are collected by the parse loop below)
 		$sharesSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -3341,12 +3701,12 @@ if (!(Test-Path -LiteralPath $inpath -PathType Leaf)) {
 
 		$baseInfo = [PsCustomObject]@{
 			Snaffler_File = Split-Path $inpath -Leaf
-			SHA256 = $(Get-FileHash $inpath).Hash
+			SHA256 = $(Get-FileHash -LiteralPath $inpath).Hash
       Snaffler_EndTime    = $null
       Snaffler_Duration   = $null
 		}
 
-		$firstLine = Get-Content $inpath -TotalCount 1
+		$firstLine = Get-Content -LiteralPath $inpath -TotalCount 1
 
 		# Define the regular expression pattern to extract Computername, User and timestamp
 		$pattern = '\[(?<machine>.*?)\\(?<user>.*?)@.*?\]\s+(?<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}Z)'
@@ -3359,13 +3719,11 @@ if (!(Test-Path -LiteralPath $inpath -PathType Leaf)) {
 		}
 
 	} else {
-		write-host "[!] Input file is less than 0.3 KB"
-		exit
+		throw 'Input file is smaller than 300 bytes. Check that it contains Snaffler TSV output (-y).'
 	}
 
 }
 
-write-host "[*] Streaming parse of input file"
 
 # We already read first line for baseInfo, now stream everything.
 # The per-line work uses PowerShell operators (-split, -match, ...) rather than .NET method
@@ -3468,26 +3826,22 @@ $files = @(foreach ($raw in [System.IO.File]::ReadLines($inPath)) {
         }
 })
 
-write-host "[*] Processing shares"
-
 $shares = $sharesSet |
     ForEach-Object { [PsCustomObject]@{ unc = $_ } } |
     Sort-Object -Property unc
 
 
 
-# Check share count and write to file
-$sharescount = $shares | Measure-Object -Line -Property unc
-if ($sharescount.lines -ge 1) {
-	write-host "[+] Shares identified: $($sharescount.lines)"
-	write-host "[*] Writing share output file"
-	$shares | Format-Table -AutoSize | Out-File -FilePath "$($outputname)_shares.txt" -Encoding UTF8
-} else {
-	write-host "[!] Shares identified: 0"
-	write-host "[?] Was Snaffler executed with parameter -y ?"
+# The share list is written together with the reports in stage 3.
+$shareCount = $sharesSet.Count
+Complete-CliStage
+
+$sortLabel = switch ($sort) {
+    'modified' { 'modified date' }
+    'unc'      { 'UNC path' }
+    default    { $sort }
 }
-
-
+Start-CliStage '2/3' "Sorting by severity, then $sortLabel"
 
 # Findings of one severity, sorted by the -sort column (descending only for modified).
 # Filtering with foreach and sorting each group by property name is much faster than one
@@ -3523,122 +3877,87 @@ $greenscount  = $greens.Count
 
 
 $filesum = $blackscount + $redscount + $yellowscount + $greenscount
-if ($filesum -ge 1) {
-	write-host "[+] Files total: $filesum "
-	write-host "[+] Files with severity BLACK: $blackscount"
-	write-host "[+] Files with severity RED: $redscount"
-	write-host "[+] Files with severity YELLOW: $yellowscount"
-	write-host "[+] Files with severity GREEN: $greenscount"
+Complete-CliStage
 
+$formats = @(switch ($outformat) {
+    'all'     { 'TXT'; 'CSV'; 'JSON'; 'HTML' }
+    'default' { 'TXT'; 'CSV'; 'HTML' }
+    default   { $outformat.ToUpperInvariant() }
+})
+$exportDescription = 'Writing ' + ($formats -join ', ')
+if ($shareCount -gt 0) { $exportDescription += ' and share list' }
+if ($split) { $exportDescription += ' (including severity splits)' }
+Start-CliStage '3/3' $exportDescription
 
-  $reportGeneratedUtc = [DateTimeOffset]::UtcNow
-  $parserDuration = $reportGeneratedUtc - $parserStart
-
-  $baseInfo | Add-Member -NotePropertyName Report_GeneratedUtc -NotePropertyValue $reportGeneratedUtc -Force
-  $baseInfo | Add-Member -NotePropertyName Parser_Duration -NotePropertyValue $parserDuration -Force
-
-  
-	#Write outputs depening on desired format
-	if ($outformat -eq "all"){
-		write-host "[*] Exporting full CSV + TXT + JSON + HTML"
-		exporttxt $fulloutput full
-		exportcsv $fulloutput full
-		exportjson $fulloutput full
-		exporthtml $fulloutput full
-		if ($split) {
-			write-host "[*] Exporting splitted CSV + TXT"
-			if ($blackscount -ge 1) {exportcsv $blacks blacks}
-			if ($redscount -ge 1) {exportcsv $reds reds}
-			if ($yellowscount -ge 1) {exportcsv $yellows yellows}
-			if ($greenscount -ge 1) {exportcsv $greens greens}
-			if ($blackscount -ge 1) {exporttxt $blacks blacks}
-			if ($redscount -ge 1) {exporttxt $reds reds}
-			if ($yellowscount -ge 1) {exporttxt $yellows yellows}
-			if ($greenscount -ge 1) {exporttxt $greens greens}
-			if ($blackscount -ge 1) {exportjson $blacks blacks}
-			if ($redscount -ge 1) {exportjson $reds reds}
-			if ($yellowscount -ge 1) {exportjson $yellows yellows}
-			if ($greenscount -ge 1) {exportjson $greens greens}
-			if ($blackscount -ge 1) {exporthtml $blacks blacks}
-			if ($redscount -ge 1) {exporthtml $reds reds}
-			if ($yellowscount -ge 1) {exporthtml $yellows yellows}
-			if ($greenscount -ge 1) {exporthtml $greens greens}
-		}
-	} elseif ($outformat -eq "default") {
-		write-host "[*] Exporting full CSV + TXT + HTML"
-		exporttxt $fulloutput full
-		exportcsv $fulloutput full
-		exporthtml $fulloutput full
-		if ($split) {
-			write-host "[*] Exporting splitted CSV + TXT"
-			if ($blackscount -ge 1) {exportcsv $blacks blacks}
-			if ($redscount -ge 1) {exportcsv $reds reds}
-			if ($yellowscount -ge 1) {exportcsv $yellows yellows}
-			if ($greenscount -ge 1) {exportcsv $greens greens}
-			if ($blackscount -ge 1) {exporttxt $blacks blacks}
-			if ($redscount -ge 1) {exporttxt $reds reds}
-			if ($yellowscount -ge 1) {exporttxt $yellows yellows}
-			if ($greenscount -ge 1) {exporttxt $greens greens}
-			if ($blackscount -ge 1) {exporthtml $blacks blacks}
-			if ($redscount -ge 1) {exporthtml $reds reds}
-			if ($yellowscount -ge 1) {exporthtml $yellows yellows}
-			if ($greenscount -ge 1) {exporthtml $greens greens}
-		}
-	} elseif ($outformat -eq "txt") {
-		write-host "[*] Exporting full TXT"
-		exporttxt $fulloutput full
-
-		if ($split) {
-			write-host "[*] Exporting splitted TXT"
-			if ($blackscount -ge 1) {exporttxt $blacks blacks}
-			if ($redscount -ge 1) {exporttxt $reds reds}
-			if ($yellowscount -ge 1) {exporttxt $yellows yellows}
-			if ($greenscount -ge 1) {exporttxt $greens greens}
-		}
-	} elseif ($outformat -eq "csv") {
-		write-host "[*] Exporting full CSV"
-		exportcsv $fulloutput full
-		if ($split) {
-			write-host "[*] Exporting splitted CSV"
-			if ($blackscount -ge 1) {exportcsv $blacks blacks}
-			if ($redscount -ge 1) {exportcsv $reds reds}
-			if ($yellowscount -ge 1) {exportcsv $yellows yellows}
-			if ($greenscount -ge 1) {exportcsv $greens greens}
-		}
-	} elseif ($outformat -eq "json") {
-		write-host "[*] Exporting full JSON"
-		exportjson $fulloutput full
-		if ($split) {
-			write-host "[*] Exporting splitted JSON"
-			if ($blackscount -ge 1) {exportjson $blacks blacks}
-			if ($redscount -ge 1) {exportjson $reds reds}
-			if ($yellowscount -ge 1) {exportjson $yellows yellows}
-			if ($greenscount -ge 1) {exportjson $greens greens}
-		}
-	} elseif ($outformat -eq "html") {
-		write-host "[*] Exporting full HTML"
-		exporthtml $fulloutput full
-		if ($split) {
-			write-host "[*] Exporting splitted HTML"
-			if ($blackscount -ge 1) {exporthtml $blacks blacks}
-			if ($redscount -ge 1) {exporthtml $reds reds}
-			if ($yellowscount -ge 1) {exporthtml $yellows yellows}
-			if ($greenscount -ge 1) {exporthtml $greens greens}
-		}
-	}
-} else {
-	# Error handling if no files detected
-	write-host "[!] Something is wrong. Number of files identified: $filesum"
-	write-host "[?] Was Snaffler executed with parameter -y ?"
-	exit
+if ($shareCount -gt 0) {
+    $shares | Format-Table -AutoSize | Out-File -LiteralPath "$($outputname)_shares.txt" -Encoding UTF8
+    Add-ReportFile "$($outputname)_shares.txt" 'Shares'
 }
-# Start grid view if desired
+
+if ($filesum -lt 1) {
+    throw 'No file findings identified. Check that the input contains Snaffler TSV output (-y).'
+}
+
+$reportGeneratedUtc = [DateTimeOffset]::UtcNow
+$baseInfo | Add-Member -NotePropertyName Report_GeneratedUtc -NotePropertyValue $reportGeneratedUtc -Force
+$baseInfo | Add-Member -NotePropertyName Parser_Duration -NotePropertyValue ($reportGeneratedUtc - $parserStart) -Force
+
+$groups = @([pscustomobject]@{ Name = 'full'; Findings = $fulloutput })
+if ($split) {
+    $groups += @(
+        [pscustomobject]@{ Name = 'blacks'; Findings = $blacks }
+        [pscustomobject]@{ Name = 'reds'; Findings = $reds }
+        [pscustomobject]@{ Name = 'yellows'; Findings = $yellows }
+        [pscustomobject]@{ Name = 'greens'; Findings = $greens }
+    ) | Where-Object { $_.Findings.Count -gt 0 }
+}
+foreach ($group in $groups) {
+    foreach ($format in $formats) {
+        switch ($format) {
+            'TXT'  { exporttxt $group.Findings $group.Name }
+            'CSV'  { exportcsv $group.Findings $group.Name }
+            'JSON' { exportjson $group.Findings $group.Name }
+            'HTML' { exporthtml $group.Findings $group.Name }
+        }
+    }
+}
 if ($gridview) {
-	gridview start
+    $fulloutput | Export-Csv -LiteralPath "$($outputname)_loot_gridview.csv" -Encoding UTF8 @csvTypeParam
+    Add-ReportFile "$($outputname)_loot_gridview.csv" 'GridView'
 }
+Complete-CliStage
 
-# Check if shares should be exported as bookmarks to Explorer++
+Write-FindingsSummary
+if ($shareCount -eq 0) {
+    Write-Host '[!] No shares found; no share list was written.' -ForegroundColor Yellow
+}
+Write-ReportFiles
+
 if ($pte) {
-	write-host "[*] Will export $($sharescount.lines) shares to explorer"
-	explorerpp($shares)
+    if ($shareCount -gt 0) {
+        Write-Host ''
+        Start-CliStage 'Explorer++' ("Exporting {0:N0} shares as bookmarks" -f $shareCount)
+        explorerpp $shares
+        Complete-CliStage
+    } else {
+        Write-Host '[!] Explorer++ bookmark export skipped: no shares available.' -ForegroundColor Yellow
+    }
+}
+if ($gridview) { gridview start }
+
+Write-Host ''
+Write-Host 'Completed successfully.' -ForegroundColor Green
+} catch {
+    if ($script:activeCliStage) {
+        if ($VerbosePreference -eq 'Continue') {
+            Write-Host "[$script:activeCliStage] failed" -ForegroundColor Red
+        } else {
+            Write-Host 'failed' -ForegroundColor Red
+        }
+        $script:activeCliStage = $null
+    }
+    Write-Host "[ERROR] $($_.Exception.Message)" -ForegroundColor Red
+    # List only outputs whose writes completed before the failure.
+    Write-ReportFiles
+    exit 1
 }
