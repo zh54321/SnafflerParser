@@ -1237,8 +1237,9 @@ $Header = @'
       readableMode = !!on;
       document.documentElement.classList.toggle("readable-on", readableMode);
 
+      // Toggle button: highlighted while on (CSS uses aria-pressed)
       const btn = document.getElementById("toggle-readable");
-      if (btn) btn.textContent = readableMode ? "Unescape: ON" : "Unescape: OFF";
+      if (btn) btn.setAttribute("aria-pressed", String(readableMode));
 
       try { localStorage.setItem(READABLE_KEY, readableMode ? "1" : "0"); } catch {}
     }
@@ -2049,7 +2050,9 @@ $Header = @'
     function updateBulkBar() {
       const n = view.length;
       const countEl = document.getElementById("bulk-count");
-      if (countEl) countEl.textContent = `All ${n.toLocaleString()} matching rows:`;
+      if (countEl) countEl.textContent = `Applies to all ${n.toLocaleString()} rows matching the filters, on all pages.`;
+      const menuLabel = document.getElementById("bulk-menu-label");
+      if (menuLabel) menuLabel.textContent = `Mark ${n.toLocaleString()} rows`;
 
       for (const id of ["bulk-flag", "bulk-done", "bulk-clear"]) {
         const b = document.getElementById(id);
@@ -2101,6 +2104,51 @@ $Header = @'
       on("bulk-done", () => bulkApply("Mark all done", r => { r.done = true; }));
       on("bulk-clear", () => bulkApply("Clear marks", r => { r.check = false; r.done = false; }));
       on("bulk-undo", bulkUndo);
+    }
+
+    // ----------------------------
+    // Table toolbar: the Mark rows menu, and pinning below the report header
+    // ----------------------------
+    function wireToolbar() {
+      const menus = Array.from(document.querySelectorAll(".tb-menu"));
+      const closeMenus = () => menus.forEach(m => {
+        m.querySelector(".tb-menu-panel").hidden = true;
+        m.querySelector(".tb-menu-btn").setAttribute("aria-expanded", "false");
+      });
+      for (const menu of menus) {
+        const btn = menu.querySelector(".tb-menu-btn");
+        const panel = menu.querySelector(".tb-menu-panel");
+        btn.addEventListener("click", () => {
+          const open = panel.hidden;
+          closeMenus();
+          panel.hidden = !open;
+          btn.setAttribute("aria-expanded", String(open));
+        });
+        // Disabled buttons never fire click, so any button click is a chosen item. (Undo disables
+        // itself while handling its click, so checking :disabled here would keep the menu open.)
+        panel.addEventListener("click", e => { if (e.target.closest("button")) closeMenus(); });
+      }
+      document.addEventListener("mousedown", e => { if (!e.target.closest(".tb-menu")) closeMenus(); });
+      document.addEventListener("keydown", e => { if (e.key === "Escape") closeMenus(); });
+
+      // The toolbar sticks below the report header and the table header below the toolbar;
+      // both offsets follow the real heights (the header wraps on narrow windows)
+      const header = document.getElementById("report-header");
+      const toolbar = document.getElementById("pager");
+      if (!toolbar) return;
+      const setOffsets = () => {
+        const style = document.documentElement.style;
+        style.setProperty("--tb-top", (header ? header.getBoundingClientRect().height : 0) + "px");
+        style.setProperty("--tb-h", toolbar.getBoundingClientRect().height + "px");
+      };
+      setOffsets();
+      if (window.ResizeObserver) {
+        const observer = new ResizeObserver(setOffsets);
+        observer.observe(toolbar);
+        if (header) observer.observe(header);
+      } else {
+        window.addEventListener("resize", setOffsets);
+      }
     }
 
     // ----------------------------
@@ -2212,13 +2260,18 @@ $Header = @'
     }
 
     function updatePager() {
-      const totalPages = Math.max(1, Math.ceil(view.length / pageSize));
-      const info = `Page ${page}/${totalPages} - ${view.length} rows (filtered)`;
+      const totalPages = getTotalPages();
+      const fmt = n => n.toLocaleString();
+      const setText = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+      const start = view.length ? (page - 1) * pageSize + 1 : 0;
+      const end = Math.min(view.length, page * pageSize);
+      const range = view.length ? `${fmt(start)}\u2013${fmt(end)} of ${fmt(view.length)}` : "no rows";
 
-      // Top pager and the one below the table show the same state
-      for (const [infoId, prevId, nextId] of [["pageInfo", "prevPage", "nextPage"], ["pageInfoBottom", "prevPageBottom", "nextPageBottom"]]) {
-        const infoEl = document.getElementById(infoId);
-        if (infoEl) infoEl.textContent = info;
+      // Toolbar: "< Page [n] of N >  1-500 of 2,500"; the pager below the table shows the same
+      setText("pageTotal", "of " + fmt(totalPages));
+      setText("pageRange", range);
+      setText("pageInfoBottom", `Page ${fmt(page)} of ${fmt(totalPages)} \u00B7 ${range}`);
+      for (const [prevId, nextId] of [["prevPage", "nextPage"], ["prevPageBottom", "nextPageBottom"]]) {
         const prev = document.getElementById(prevId);
         if (prev) prev.disabled = (page <= 1);
         const next = document.getElementById(nextId);
@@ -2297,15 +2350,10 @@ $Header = @'
       const input = document.getElementById("pageJump");
       if (!input) return;
 
-      const total = getTotalPages();
-      input.max = String(total);
+      input.max = String(getTotalPages());
 
-      // Keep input value in sync without being annoying.
-      // Only overwrite if empty or invalid.
-      const n = parseInt(input.value, 10);
-      if (!Number.isInteger(n) || n < 1 || n > total) {
-        input.value = String(page);
-      }
+      // The box shows the current page; leave it alone while the user is typing in it
+      if (document.activeElement !== input) input.value = String(page);
     }
 
     function gotoPage(n) {
@@ -2324,22 +2372,23 @@ $Header = @'
 
     function wirePageJump() {
       const input = document.getElementById("pageJump");
-      const btn = document.getElementById("pageJumpGo");
-      if (!input || !btn) return;
+      if (!input) return;
 
-      btn.addEventListener("click", () => gotoPage(input.value));
-
+      // Type a page number and press Enter or leave the box (out-of-range numbers go to the
+      // first/last page; an empty box keeps the current page)
+      const jump = () => {
+        if (input.value.trim() !== "") gotoPage(input.value);
+        input.value = String(page);
+      };
       input.addEventListener("keydown", (e) => {
         if (e.key === "Enter") {
-          gotoPage(input.value);
+          jump();
+          input.select();
           e.preventDefault();
         }
       });
-
-      input.addEventListener("blur", () => {
-        // Clamp on blur so the user can type freely.
-        gotoPage(input.value);
-      });
+      input.addEventListener("blur", jump);
+      input.addEventListener("focus", () => input.select());
 
       syncPageJumpUi();
     }
@@ -2382,8 +2431,9 @@ $Header = @'
     function scrollToTableTop() {
       const table = document.getElementById("loot-table");
       if (!table) return;
-      const header = document.getElementById("report-header"); // sticky, covers the top
-      const offset = header ? header.getBoundingClientRect().height : 0;
+      // The report header and the toolbar are sticky and cover the top of the window
+      const covered = ["report-header", "pager"].map(id => document.getElementById(id));
+      const offset = covered.reduce((sum, el) => sum + (el ? el.getBoundingClientRect().height : 0), 0);
       window.scrollTo({ top: table.getBoundingClientRect().top + window.scrollY - offset });
     }
 
@@ -2530,6 +2580,7 @@ $Header = @'
     buildFilterMenu();
     wirePageJump();
     wireBulkBar();
+    wireToolbar();
     applyAll();
   });
 </script>
@@ -2728,10 +2779,10 @@ $css = @"
   .hdr-sub .sev.yellow { color: #f1c40f; }
   .hdr-sub .sev.green { color: #2ecc71; }
 
-  /* When report header is sticky, keep table header below it */
+  /* The table header sticks below the report header and the pinned toolbar */
   th {
-    top: var(--report-header-offset);
-    z-index: 2000; /* keep above rows but below report header */
+    top: calc(var(--tb-top, var(--report-header-offset)) + var(--tb-h, 0px));
+    z-index: 2000; /* keep above rows but below the toolbar and the report header */
   }
 
   /* =========================
@@ -2967,36 +3018,109 @@ $css = @"
   .fb-active .fb-facet-status { min-width: 0; margin-left: auto; }
   .fb-facet-status:empty { display: none; }
 
-  /* Pager below the table */
-  .pager-bottom {
-    display: flex;
-    gap: 10px;
-    align-items: center;
-    flex-wrap: wrap;
-    margin: 10px 0 24px 0;
-  }
+  /* =========================
+     Table toolbar: pager, Mark menu, Columns / Unescape / Export / Reset (pinned below the header)
+     ========================= */
+  .tb { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; margin: 0 0 10px 0; padding: 0 2px; }
+  .tb[hidden] { display: none; }
+  .tb-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .tb-grow { flex: 1; }
+  .tb-label,
+  .tb-range { font-size: 12px; color: var(--fb-dim); white-space: nowrap; }
+  .tb-range { margin: 0 6px 0 2px; font-variant-numeric: tabular-nums; }
 
-  .pager-bottom[hidden] { display: none; }
-
-  /* Bulk actions bar (above the table) */
-  .bulk-bar {
-    display: flex;
-    gap: 10px;
-    align-items: center;
-    flex-wrap: wrap;
-    margin: 0 0 10px 0;
-  }
-
-  .bulk-bar .bulk-label {
+  .tb button {
+    margin: 0;
+    padding: 5px 10px;
+    border: 1px solid var(--fb-line);
+    border-radius: 4px;
+    background: var(--fb-surface);
+    color: inherit;
     font-size: 13px;
-    opacity: 0.85;
+    line-height: 1.25;
+  }
+  .tb button:hover { background: var(--fb-surface-hover); transform: none; }
+  .tb button:active { transform: none; }
+  .tb button:disabled { opacity: 0.4; cursor: default; background: var(--fb-surface); }
+
+  /* Pager: < Page [n] of N >  1-500 of 2,500  Rows [500] */
+  .tb .tb-pager > button { padding: 2px 9px; font-size: 17px; line-height: 1.15; }
+  #pageJump {
+    width: 3.4em;
+    padding: 4px;
+    border: 1px solid var(--fb-line);
+    border-radius: 4px;
+    background: var(--fb-surface);
+    color: inherit;
+    font-size: 13px;
+    text-align: center;
+    -moz-appearance: textfield;
+  }
+  #pageJump::-webkit-outer-spin-button,
+  #pageJump::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+  #pageJump:focus { outline: none; border-color: var(--fb-accent); }
+  #pageSize {
+    margin-left: 4px;
+    padding: 4px 6px;
+    border: 1px solid var(--fb-line);
+    border-radius: 4px;
+    background: var(--fb-surface);
+    color: inherit;
+    font-size: 13px;
   }
 
-  .bulk-bar button:disabled {
-    opacity: 0.45;
-    cursor: default;
-    transform: none;
+  /* Pinned: --tb-top / --tb-h are the measured header and toolbar heights (set by the page) */
+  .tb-sticky {
+    position: sticky;
+    top: var(--tb-top, var(--report-header-offset));
+    z-index: 2500;
+    margin: 0 0 6px 0;
+    padding: 6px 2px;
+    border-bottom: 1px solid var(--fb-line);
+    background: #121212;
   }
+  html[data-theme="light"] .tb-sticky { background: #fff; }
+
+  /* Mark rows menu */
+  .tb-menu { position: relative; }
+  .tb-caret { margin-left: 4px; font-size: 10px; opacity: 0.7; }
+  .tb .tb-menu-btn[aria-expanded="true"] { border-color: var(--fb-accent); }
+  .tb-menu-panel {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    z-index: 3100;
+    display: flex;
+    flex-direction: column;
+    min-width: 240px;
+    padding: 4px;
+    border: 1px solid var(--fb-line);
+    border-radius: 6px;
+    background: var(--fb-panel);
+    box-shadow: var(--fb-shadow);
+  }
+  .tb-menu-panel[hidden] { display: none; }
+  .tb .tb-menu-panel button {
+    width: 100%;
+    padding: 6px 10px;
+    border: none;
+    border-radius: 3px;
+    background: none;
+    text-align: left;
+    white-space: nowrap;
+  }
+  .tb .tb-menu-panel button:hover { background: var(--fb-hover); }
+  .tb .tb-menu-panel button:disabled { background: none; }
+  .tb-menu-note { max-width: 260px; padding: 6px 10px 4px; font-size: 11px; color: var(--fb-dim); }
+  .tb-menu-sep { height: 1px; margin: 4px 0; background: var(--fb-line); }
+
+  /* Unescape is an on/off toggle; Reset marks is kept quiet until hovered */
+  .tb #toggle-readable[aria-pressed="true"] { border-color: var(--fb-accent-strong); background: var(--fb-accent); color: #fff; }
+  .tb .tb-danger { background: none; color: var(--fb-dim); }
+  .tb .tb-danger:hover { background: none; color: #ff6b6b; border-color: rgba(255, 107, 107, 0.6); }
+
+  /* Pager below the table */
+  .tb-bottom { justify-content: center; margin: 10px 0 24px; }
 
   .filter-list {
     margin-top: 8px;
@@ -3086,7 +3210,11 @@ $css = @"
     padding: 8px;
     text-align: left;
     border: 1px solid #333;
-    border-bottom: 2px solid #838383;
+    /* The line under the header is drawn inside the cell: with collapsed table borders a pinned
+       header cell does not paint its own top/bottom borders, and rows showed through them */
+    border-top: 0;
+    border-bottom: 0;
+    box-shadow: inset 0 -2px 0 #838383;
     position: sticky;
     cursor: pointer;
   }
@@ -3455,7 +3583,9 @@ $css = @"
     background: linear-gradient(#49708f, #293f50);
     color: #fff;
     border: 1px solid #ccc;
-    border-bottom: 2px solid #ccc;
+    border-top: 0;
+    border-bottom: 0;
+    box-shadow: inset 0 -2px 0 #ccc;
   }
 
   html[data-theme="light"] td {
@@ -3546,40 +3676,40 @@ $titleAndTable = @"
 
 <div id="filter-menu"></div>
 
-<div id="pager" style="margin:10px 0; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-  <button id="prevPage">Prev</button>
-  <button id="nextPage">Next</button>
-  <span id="pageInfo"></span>
-  <label style="display:inline-flex; align-items:center; gap:6px;">
-    Go to:
-    <input id="pageJump" type="number" min="1" step="1"
-           style="width:90px; padding:6px 8px; border-radius:8px; border:1px solid #444; background: rgba(255,255,255,0.03); color: inherit;"
-           aria-label="Go to page">
-  </label>
-  <button id="pageJumpGo" type="button" title="Go to page">Go</button>
-  <label>Rows/page:
-    <select id="pageSize">
-      <option>100</option>
-      <option>250</option>
-      <option selected>500</option>
-      <option>1000</option>
-      <option>5000</option>
-    </select>
-  </label>
-
-  <span style="margin-left:auto;"></span>
+<div id="pager" class="tb tb-sticky">
+  <div class="tb-group tb-pager">
+    <button id="prevPage" type="button" title="Previous page" aria-label="Previous page">&#8249;</button>
+    <span class="tb-label">Page</span>
+    <input id="pageJump" type="number" min="1" step="1" aria-label="Page" title="Type a page number and press Enter">
+    <span class="tb-label" id="pageTotal">of 1</span>
+    <button id="nextPage" type="button" title="Next page" aria-label="Next page">&#8250;</button>
+    <span class="tb-range" id="pageRange"></span>
+    <label class="tb-label">Rows
+      <select id="pageSize">
+        <option>100</option>
+        <option>250</option>
+        <option selected>500</option>
+        <option>1000</option>
+        <option>5000</option>
+      </select>
+    </label>
+  </div>
+  <span class="tb-grow"></span>
+  <div class="tb-menu">
+    <button type="button" class="tb-menu-btn" aria-haspopup="true" aria-expanded="false"><span id="bulk-menu-label">Mark rows</span><span class="tb-caret">&#9662;</span></button>
+    <div class="tb-menu-panel" role="menu" hidden>
+      <div id="bulk-count" class="tb-menu-note"></div>
+      <button id="bulk-flag" type="button" role="menuitem">&#9733; Flag all</button>
+      <button id="bulk-done" type="button" role="menuitem">&#10003; Mark all as reviewed</button>
+      <button id="bulk-clear" type="button" role="menuitem">Clear flags and reviewed marks</button>
+      <div class="tb-menu-sep"></div>
+      <button id="bulk-undo" type="button" role="menuitem" disabled>Undo</button>
+    </div>
+  </div>
   <button id="cols-btn" type="button" title="Choose visible columns">Columns</button>
-  <button id="toggle-readable" type="button" title="Toggle readable content">Unescape</button>
-  <button id="reset-progress" type="button" title="Delete saved check/done state">Reset Progress</button>
-  <button id="export-csv" type="button" title="Export current filtered view to CSV">Export Filtered Table</button>
-</div>
-
-<div id="bulk-bar" class="bulk-bar">
-  <span id="bulk-count" class="bulk-label"></span>
-  <button id="bulk-flag" type="button" title="Flag every row matching the current filters (all pages)">&#9733; Flag all</button>
-  <button id="bulk-done" type="button" title="Mark every row matching the current filters as done (all pages)">&#10003; Mark all done</button>
-  <button id="bulk-clear" type="button" title="Remove flags and done marks from every row matching the current filters (all pages)">Clear marks</button>
-  <button id="bulk-undo" type="button" title="Undo the last bulk action" disabled>Undo</button>
+  <button id="toggle-readable" type="button" aria-pressed="false" title="Show content with escape sequences decoded (experimental)">Unescape</button>
+  <button id="export-csv" type="button" title="Export the rows matching the current filters to CSV">Export CSV</button>
+  <button id="reset-progress" type="button" class="tb-danger" title="Delete all flags and reviewed marks of this report">Reset marks&#8230;</button>
 </div>
 
 <div id="cols-modal" class="modal-overlay" aria-hidden="true">
@@ -3632,10 +3762,10 @@ $titleAndTable = @"
   <tbody id="loot-body"></tbody>
 </table>
 
-<div id="pager-bottom" class="pager-bottom" hidden>
-  <button id="prevPageBottom" type="button">Prev</button>
-  <button id="nextPageBottom" type="button">Next</button>
-  <span id="pageInfoBottom"></span>
+<div id="pager-bottom" class="tb tb-bottom" hidden>
+  <button id="prevPageBottom" type="button">&#8249; Previous</button>
+  <span id="pageInfoBottom" class="tb-label"></span>
+  <button id="nextPageBottom" type="button">Next &#8250;</button>
 </div>
 "@
 
