@@ -1643,348 +1643,190 @@ $Header = @'
 
     // ----------------------------
     // Filter UI (built from data)
+    // One bar: search, severity and status toggles, Modified / Extension / Share dropdowns and
+    // Reset. Below it: the visible row count and a removable tag per active filter.
+    // Ctrl/Alt+click on a severity, year, extension or share shows only that entry.
     // ----------------------------
-    function buildFilterMenu() {
-      const filterMenu = document.getElementById("filter-menu");
-      filterMenu.innerHTML = "";
 
-      // Top bar: search + reset
-      const topbar = document.createElement("div");
-      topbar.className = "filter-topbar";
+    // The filter controls (state + elements, no layout). Ids other code relies on:
+    // q, clearSearch, resetFilters, facet-count-status, row-count, filter-flagged-only, filter-hide-done.
+    function createFilterControls() {
+      const SEVS = DEFAULT_SEVERITIES;
+      const el = (tag, cls, text) => {
+        const e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (text !== undefined) e.textContent = text;
+        return e;
+      };
+      const button = (text, cls, title) => {
+        const b = el("button", "fb-btn" + (cls ? " " + cls : ""), text);
+        b.type = "button";
+        if (title) b.title = title;
+        return b;
+      };
+      const checkbox = checked => {
+        const cb = el("input");
+        cb.type = "checkbox";
+        cb.checked = checked;
+        return cb;
+      };
+      const isOnlyClick = e => e.ctrlKey || e.metaKey || e.altKey;
 
-      const spacer = document.createElement("div");
-      spacer.className = "spacer";
+      const c = { el, button, onChange: [] };
+      const changed = () => c.onChange.forEach(fn => fn());
+      const refresh = () => { page = 1; applyAll(); changed(); };
+      c.refresh = refresh;
+      c.changed = changed;
 
-      const searchInput = document.createElement("input");
-      searchInput.id = "q";
-      searchInput.type = "text";
-      searchInput.placeholder = "Search (unc / rule / keyword / content)...";
-
-      const clearBtn = document.createElement("button");
-      clearBtn.id = "clearSearch";
-      clearBtn.textContent = "Clear";
-
-      const resetBtn = document.createElement("button");
-      resetBtn.id = "resetFilters";
-      resetBtn.textContent = "Reset filters";
-
-      const countStatus = document.createElement("span");
-      countStatus.id = "facet-count-status";
-      countStatus.className = "facet-status";
-      countStatus.setAttribute("role", "status");
-      countStatus.setAttribute("aria-live", "polite");
-      topbar.appendChild(countStatus);
-      topbar.appendChild(spacer);
-      topbar.appendChild(searchInput);
-      topbar.appendChild(clearBtn);
-      topbar.appendChild(resetBtn);
-      filterMenu.appendChild(topbar);
-
-      // quick search wiring
-      searchInput.addEventListener("input", () => {
-        searchQ = searchInput.value.trim().toLowerCase();
-        page = 1;
+      // ---- Search ----
+      const search = el("input", "fb-search");
+      search.id = "q";
+      search.type = "text";
+      search.autocomplete = "off";
+      search.spellcheck = false;
+      search.placeholder = "Search unc, rule, keyword, content\u2026";
+      const cancelPendingSearch = () => {
         clearTimeout(searchTimer);
-        invalidateFacetCounts();
-        searchTimer = setTimeout(() => applyAll(), 350);
-      });
-
-      clearBtn.addEventListener("click", () => {
-        searchInput.value = "";
-        searchQ = "";
+        searchTimer = null;
+      };
+      search.addEventListener("input", () => {
+        searchQ = search.value.trim().toLowerCase();
         page = 1;
-        applyAll();
+        cancelPendingSearch();
+        invalidateFacetCounts();
+        searchTimer = setTimeout(() => { searchTimer = null; applyAll(); changed(); }, 350);
       });
+      const clearSearch = button("\u2715", "fb-clear", "Clear search");
+      clearSearch.id = "clearSearch";
+      clearSearch.addEventListener("click", () => { cancelPendingSearch(); search.value = ""; searchQ = ""; refresh(); search.focus(); });
+      c.search = el("div", "fb-searchwrap");
+      c.search.append(search, clearSearch);
 
-      // Filter cards grid
-      const grid = document.createElement("div");
-      grid.className = "filter-grid";
-      filterMenu.appendChild(grid);
+      c.reset = button("Reset filters", "fb-reset", "Show all findings again");
+      c.reset.id = "resetFilters";
 
-      // Helper to create a collapsible card
-      function makeCard(title, countText, openByDefault = true) {
-        const d = document.createElement("details");
-        d.className = "filter-card";
-        if (openByDefault) d.open = true;
+      c.facetStatus = el("span", "facet-status fb-facet-status");
+      c.facetStatus.id = "facet-count-status";
+      c.facetStatus.setAttribute("role", "status");
+      c.facetStatus.setAttribute("aria-live", "polite");
 
-        const s = document.createElement("summary");
-        s.textContent = title;
+      c.rowCount = el("div", "fb-rowcount");
+      c.rowCount.id = "row-count";
 
-        const meta = document.createElement("span");
-        meta.className = "meta";
-        meta.textContent = countText || "";
-        s.appendChild(meta);
-
-        const body = document.createElement("div");
-        body.style.marginTop = "8px";
-
-        d.appendChild(s);
-        d.appendChild(body);
-        return { details: d, body, meta };
+      // A toggle segment: a label around a visually hidden checkbox (keyboard and .click() still work)
+      function segment(text, cls, checked, onToggle, onOnly) {
+        const label = el("label", "fb-seg-item " + cls);
+        const cb = checkbox(checked);
+        cb.addEventListener("change", () => onToggle(cb.checked));
+        if (onOnly) label.addEventListener("click", e => { if (isOnlyClick(e)) { e.preventDefault(); onOnly(); } });
+        label.append(cb, el("span", "", text));
+        return { label, cb };
       }
 
-      // Severity card
-      const sevCard = makeCard("Severity", "", true);
-      const sevList = document.createElement("div");
-      sevList.className = "filter-list";
+      // A list entry: visible checkbox, name, count on the right
+      function listItem(text, cls, checked, onToggle, onOnly) {
+        const label = el("label", "fb-item" + (cls ? " " + cls : ""));
+        const cb = checkbox(checked);
+        cb.addEventListener("change", () => onToggle(cb.checked));
+        label.addEventListener("click", e => { if (isOnlyClick(e)) { e.preventDefault(); onOnly(); } });
+        const name = el("span", "fb-item-name", text);
+        name.title = text;
+        label.append(cb, name);
+        return { label, cb };
+      }
 
-      ["Black", "Red", "Yellow", "Green"].forEach(sev => {
-        const label = document.createElement("label");
-        label.className = "filter-inline";
-
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.value = sev;
-        cb.checked = true;
-
-        cb.addEventListener("change", () => {
-          if (cb.checked) selectedSeverities.add(sev);
-          else selectedSeverities.delete(sev);
-          page = 1;
-          applyAll();
-          updateMetaCounts();
-        });
-
-        label.appendChild(cb);
-        label.appendChild(document.createTextNode(sev));
-        addFacetCount(label, "severity", DEFAULT_SEVERITIES.indexOf(sev));
-        sevList.appendChild(label);
+      // ---- Severity ----
+      c.severity = el("div", "fb-seg");
+      const sevCbs = SEVS.map(sev => {
+        const s = segment(sev, "fb-sev-" + sev.toLowerCase(), selectedSeverities.has(sev), on => {
+          if (on) selectedSeverities.add(sev); else selectedSeverities.delete(sev);
+          refresh();
+        }, () => c.setSeverities([sev]));
+        s.label.title = `Show or hide ${sev} findings (Ctrl+click: only ${sev})`;
+        addFacetCount(s.label, "severity", SEVS.indexOf(sev));
+        c.severity.appendChild(s.label);
+        return s.cb;
       });
+      c.setSeverities = list => {
+        selectedSeverities = new Set(list);
+        SEVS.forEach((s, i) => { sevCbs[i].checked = selectedSeverities.has(s); });
+        refresh();
+      };
 
-      const sevActions = document.createElement("div");
-      sevActions.className = "filter-actions-row";
+      // ---- Status ----
+      c.status = el("div", "fb-seg");
+      const flagged = segment("\u2605 Flagged only", "fb-status", filterCheckOnly, on => { filterCheckOnly = on; refresh(); });
+      flagged.cb.id = "filter-flagged-only";
+      flagged.label.title = "Show only rows you flagged (\u2605)";
+      addFacetCount(flagged.label, "status", 0);
+      const hideDone = segment("\u2713 Hide reviewed", "fb-status", filterHideDone, on => { filterHideDone = on; refresh(); });
+      hideDone.cb.id = "filter-hide-done";
+      hideDone.label.title = "Hide rows you marked as reviewed (\u2713)";
+      addFacetCount(hideDone.label, "status", 1);
+      c.status.append(flagged.label, hideDone.label);
 
-      const sevAll = document.createElement("button");
-      sevAll.textContent = "All";
-      sevAll.addEventListener("click", () => {
-        selectedSeverities = new Set(["Black", "Red", "Yellow", "Green"]);
-        sevList.querySelectorAll("input[type=checkbox]").forEach(cb => cb.checked = true);
-        page = 1;
-        applyAll();
-        updateMetaCounts();
-      });
-
-      const sevNone = document.createElement("button");
-      sevNone.textContent = "None";
-      sevNone.addEventListener("click", () => {
-        selectedSeverities = new Set();
-        sevList.querySelectorAll("input[type=checkbox]").forEach(cb => cb.checked = false);
-        page = 1;
-        applyAll();
-        updateMetaCounts();
-      });
-
-      sevActions.appendChild(sevAll);
-      sevActions.appendChild(sevNone);
-
-      sevCard.body.appendChild(sevList);
-      sevCard.body.appendChild(sevActions);
-      grid.appendChild(sevCard.details);
-
-      // Years card
-      const yearSet = new Set(rowYear);
-
-      const years = Array.from(yearSet).sort((a, b) => b.localeCompare(a));
+      // ---- Modified (years, newest first) ----
+      const years = Array.from(new Set(rowYear)).sort((a, b) => b.localeCompare(a));
       selectedYears = new Set(years);
+      c.years = years;
+      c.yearList = el("div", "fb-list");
+      const yearCbs = new Map();
+      c.setYears = list => {
+        selectedYears = new Set(list);
+        for (const [y, cb] of yearCbs) cb.checked = selectedYears.has(y);
+        refresh();
+      };
+      for (const y of years) {
+        const item = listItem(y, "", true, on => {
+          if (on) selectedYears.add(y); else selectedYears.delete(y);
+          refresh();
+        }, () => c.setYears([y]));
+        addFacetCount(item.label, "year", facetYearIds.get(y));
+        yearCbs.set(y, item.cb);
+        c.yearList.appendChild(item.label);
+      }
+      c.yearAll = button("All", "fb-link");
+      c.yearAll.addEventListener("click", () => c.setYears(years));
+      c.yearNone = button("None", "fb-link");
+      c.yearNone.addEventListener("click", () => c.setYears([]));
 
-      const yrCard = makeCard("Modified", years.length ? `${years.length} years` : "", true);
-      const yrScroll = document.createElement("div");
-      yrScroll.className = "filter-scroll";
-
-      const yrList = document.createElement("div");
-      yrList.className = "filter-list threecol";
-
-      years.forEach(y => {
-        const label = document.createElement("label");
-        label.className = "filter-inline";
-
-        const cb = document.createElement("input");
-        cb.type = "checkbox";
-        cb.className = "year-checkbox";
-        cb.value = y;
-        cb.checked = true;
-
-        cb.addEventListener("change", () => {
-          if (cb.checked) selectedYears.add(y);
-          else selectedYears.delete(y);
-          page = 1;
-          applyAll();
-          updateMetaCounts();
-        });
-
-        label.appendChild(cb);
-        label.appendChild(document.createTextNode(y));
-        addFacetCount(label, "year", facetYearIds.get(y));
-        yrList.appendChild(label);
-      });
-
-      yrScroll.appendChild(yrList);
-
-      const yrActions = document.createElement("div");
-      yrActions.className = "filter-actions-row";
-
-      const yrAll = document.createElement("button");
-      yrAll.textContent = "All";
-      yrAll.addEventListener("click", () => {
-        selectedYears = new Set(years);
-        yrList.querySelectorAll("input[type=checkbox]").forEach(cb => cb.checked = true);
-        page = 1;
-        applyAll();
-        updateMetaCounts();
-      });
-
-      const yrNone = document.createElement("button");
-      yrNone.textContent = "None";
-      yrNone.addEventListener("click", () => {
-        selectedYears = new Set();
-        yrList.querySelectorAll("input[type=checkbox]").forEach(cb => cb.checked = false);
-        page = 1;
-        applyAll();
-        updateMetaCounts();
-      });
-
-      yrActions.appendChild(yrAll);
-      yrActions.appendChild(yrNone);
-
-      yrCard.body.appendChild(yrScroll);
-      yrCard.body.appendChild(yrActions);
-      grid.appendChild(yrCard.details);
-
-      // Extensions card (scroll + mini-search)
-      const extSet = new Set(rowExtKey);
-
-      const exts = Array.from(extSet).sort((a, b) => a.localeCompare(b));
+      // ---- Extension (All/None apply to the listed extensions) ----
+      const exts = Array.from(new Set(rowExtKey)).sort((a, b) => a.localeCompare(b));
       selectedExtensions = new Set(exts);
-
-      const extCard = makeCard("Extension", exts.length ? `${exts.length} types` : "", true);
-
-      const extFilterInput = document.createElement("input");
-      extFilterInput.className = "ext-search";
-      extFilterInput.type = "text";
-      extFilterInput.placeholder = "Filter extensions... (e.g. .ps1)";
-
-      const extScroll = document.createElement("div");
-      extScroll.className = "filter-scroll";
-
-      const extList = document.createElement("div");
-      extList.className = "filter-list threecol";
-
-      function renderExtList(filterText = "") {
+      const extFilter = el("input", "fb-list-search");
+      extFilter.id = "ext-filter";
+      extFilter.type = "text";
+      extFilter.placeholder = "Filter extensions\u2026 (e.g. .ps1)";
+      const extList = el("div", "fb-list");
+      let listedExts = exts;
+      function renderExtList() {
+        const ft = extFilter.value.trim().toLowerCase();
+        listedExts = ft ? exts.filter(x => x.includes(ft)) : exts;
         facetTargets.extension.clear();
         extList.innerHTML = "";
-        const ft = filterText.trim().toLowerCase();
-
-        exts
-          .filter(ext => !ft || ext.includes(ft))
-          .forEach(ext => {
-            const label = document.createElement("label");
-            label.className = "filter-inline";
-
-            const cb = document.createElement("input");
-            cb.type = "checkbox";
-            cb.className = "extension-checkbox";
-            cb.value = ext;
-            cb.checked = selectedExtensions.has(ext);
-
-            cb.addEventListener("change", () => {
-              if (cb.checked) selectedExtensions.add(ext);
-              else selectedExtensions.delete(ext);
-              page = 1;
-              applyAll();
-              updateMetaCounts();
-            });
-
-            label.appendChild(cb);
-            label.appendChild(document.createTextNode(ext));
-            addFacetCount(label, "extension", facetExtensionIds.get(ext));
-            extList.appendChild(label);
-          });
+        for (const ext of listedExts) {
+          const item = listItem(ext, "", selectedExtensions.has(ext), on => {
+            if (on) selectedExtensions.add(ext); else selectedExtensions.delete(ext);
+            refresh();
+          }, () => { selectedExtensions = new Set([ext]); renderExtList(); refresh(); });
+          addFacetCount(item.label, "extension", facetExtensionIds.get(ext));
+          extList.appendChild(item.label);
+        }
       }
+      function setListedExts(on) {
+        for (const x of listedExts) { if (on) selectedExtensions.add(x); else selectedExtensions.delete(x); }
+        renderExtList();
+        refresh();
+      }
+      renderExtList();
+      extFilter.addEventListener("input", renderExtList);
+      const extAll = button("All", "fb-link", "Select every extension in the list");
+      extAll.addEventListener("click", () => setListedExts(true));
+      const extNone = button("None", "fb-link", "Clear every extension in the list");
+      extNone.addEventListener("click", () => setListedExts(false));
+      c.ext = { filter: extFilter, list: extList, all: extAll, none: extNone };
 
-      renderExtList("");
-      extFilterInput.addEventListener("input", () => renderExtList(extFilterInput.value));
-      extScroll.appendChild(extList);
-
-      const extActions = document.createElement("div");
-      extActions.className = "filter-actions-row";
-
-      const extAll = document.createElement("button");
-      extAll.textContent = "All";
-      extAll.addEventListener("click", () => {
-        selectedExtensions = new Set(exts);
-        renderExtList(extFilterInput.value);
-        page = 1;
-        applyAll();
-        updateMetaCounts();
-      });
-
-      const extNone = document.createElement("button");
-      extNone.textContent = "None";
-      extNone.addEventListener("click", () => {
-        selectedExtensions = new Set();
-        renderExtList(extFilterInput.value);
-        page = 1;
-        applyAll();
-        updateMetaCounts();
-      });
-
-      extActions.appendChild(extAll);
-      extActions.appendChild(extNone);
-
-      extCard.body.appendChild(extFilterInput);
-      extCard.body.appendChild(extScroll);
-      extCard.body.appendChild(extActions);
-      grid.appendChild(extCard.details);
-
-      // Status card (check/done filters)
-      const statusCard = makeCard("Status", "", true);
-
-      const statusList = document.createElement("div");
-      statusList.className = "filter-list onecol";
-
-      const checkOnlyLabel = document.createElement("label");
-      checkOnlyLabel.className = "filter-inline";
-
-      const checkOnlyCb = document.createElement("input");
-      checkOnlyCb.type = "checkbox";
-      checkOnlyCb.id = "filter-flagged-only";
-      checkOnlyCb.checked = filterCheckOnly;
-
-      checkOnlyCb.addEventListener("change", () => {
-        filterCheckOnly = checkOnlyCb.checked;
-        page = 1;
-        applyAll();
-      });
-
-      checkOnlyLabel.appendChild(checkOnlyCb);
-      checkOnlyLabel.appendChild(document.createTextNode("Show \u2605 (flagged) only"));
-      addFacetCount(checkOnlyLabel, "status", 0);
-
-      const hideDoneLabel = document.createElement("label");
-      hideDoneLabel.className = "filter-inline";
-
-      const hideDoneCb = document.createElement("input");
-      hideDoneCb.type = "checkbox";
-      hideDoneCb.id = "filter-hide-done";
-      hideDoneCb.checked = filterHideDone;
-
-      hideDoneCb.addEventListener("change", () => {
-        filterHideDone = hideDoneCb.checked;
-        page = 1;
-        applyAll();
-      });
-
-      hideDoneLabel.appendChild(hideDoneCb);
-      hideDoneLabel.appendChild(document.createTextNode("Hide \u2713 (done)"));
-      addFacetCount(hideDoneLabel, "status", 1);
-
-      statusList.appendChild(checkOnlyLabel);
-      statusList.appendChild(hideDoneLabel);
-
-      statusCard.body.appendChild(statusList);
-      grid.appendChild(statusCard.details);
-
-      // Share card: \\host\share with finding counts, noisiest first. All/None apply to the
+      // ---- Share: \\host\share with finding counts, noisiest first. All/None apply to the
       // shares currently listed, so "type a host name, then None" hides a whole host.
       // (plain string compare for ties: localeCompare is slow with tens of thousands of shares)
       const shareOrder = shares.map((_, id) => id)
@@ -1992,139 +1834,199 @@ $Header = @'
                         (shares[a].key < shares[b].key ? -1 : shares[a].key > shares[b].key ? 1 : 0));
       const SHARE_LIST_MAX = 500; // render limit; All/None still cover every listed share
       let listedShares = shareOrder;
-
-      const shareCard = makeCard("Share", "", true);
-      shareCard.details.classList.add("wide");
-
-      const shareFilterInput = document.createElement("input");
-      shareFilterInput.className = "ext-search";
-      shareFilterInput.type = "text";
-      shareFilterInput.placeholder = "Filter shares... (e.g. a host name)";
-
-      const shareScroll = document.createElement("div");
-      shareScroll.className = "filter-scroll";
-
-      const shareList = document.createElement("div");
-      shareList.className = "filter-list onecol";
-
+      const shareFilter = el("input", "fb-list-search");
+      shareFilter.id = "share-filter";
+      shareFilter.type = "text";
+      shareFilter.placeholder = "Filter shares\u2026 (e.g. a host name)";
+      const shareList = el("div", "fb-list fb-share-list");
       function renderShareList() {
-        const ft = shareFilterInput.value.trim().toLowerCase();
+        const ft = shareFilter.value.trim().toLowerCase();
         listedShares = ft ? shareOrder.filter(id => shares[id].key.includes(ft)) : shareOrder;
         facetTargets.share.clear();
         shareList.innerHTML = "";
-
         for (const id of listedShares.slice(0, SHARE_LIST_MAX)) {
-          const label = document.createElement("label");
-          label.className = "filter-inline share-row";
-
-          const cb = document.createElement("input");
-          cb.type = "checkbox";
-          cb.checked = shareEnabled[id] === 1;
-          cb.dataset.shareId = String(id);
-          cb.addEventListener("change", () => {
-            shareEnabled[id] = cb.checked ? 1 : 0;
-            page = 1;
-            applyAll();
-            updateMetaCounts();
-          });
-
-          const name = document.createElement("span");
-          name.className = "share-name";
-          name.textContent = shares[id].label;
-
-          const count = document.createElement("span");
-          count.className = "share-count";
-
-          label.append(cb, name, count);
-          addFacetCount(label, "share", id, count);
-          shareList.appendChild(label);
+          const item = listItem(shares[id].label, "fb-share", shareEnabled[id] === 1, on => {
+            shareEnabled[id] = on ? 1 : 0;
+            refresh();
+          }, () => { shareEnabled.fill(0); shareEnabled[id] = 1; renderShareList(); refresh(); });
+          addFacetCount(item.label, "share", id);
+          shareList.appendChild(item.label);
         }
-
         if (listedShares.length > SHARE_LIST_MAX) {
-          const more = document.createElement("div");
-          more.className = "filter-mini";
-          more.textContent = `... and ${listedShares.length - SHARE_LIST_MAX} more (type to narrow the list; All/None include them)`;
-          shareList.appendChild(more);
+          shareList.appendChild(el("div", "fb-hint",
+            `\u2026 and ${listedShares.length - SHARE_LIST_MAX} more (type to narrow the list; All/None include them)`));
         }
       }
-
-      renderShareList();
-      shareFilterInput.addEventListener("input", renderShareList);
-      shareScroll.appendChild(shareList);
-
       function setListedShares(on) {
         for (const id of listedShares) shareEnabled[id] = on ? 1 : 0;
         renderShareList();
-        page = 1;
-        applyAll();
-        updateMetaCounts();
+        refresh();
       }
-
-      const shareActions = document.createElement("div");
-      shareActions.className = "filter-actions-row";
-
-      const shareAll = document.createElement("button");
-      shareAll.textContent = "All";
-      shareAll.title = "Show every share in the list above";
+      renderShareList();
+      shareFilter.addEventListener("input", renderShareList);
+      const shareAll = button("All", "fb-link", "Show every share in the list");
       shareAll.addEventListener("click", () => setListedShares(true));
-
-      const shareNone = document.createElement("button");
-      shareNone.textContent = "None";
-      shareNone.title = "Hide every share in the list above";
+      const shareNone = button("None", "fb-link", "Hide every share in the list");
       shareNone.addEventListener("click", () => setListedShares(false));
+      c.share = { filter: shareFilter, list: shareList, all: shareAll, none: shareNone };
 
-      shareActions.append(shareAll, shareNone);
-
-      shareCard.body.append(shareFilterInput, shareScroll, shareActions);
-      grid.appendChild(shareCard.details);
-
-      // Row count display
-      const rowCountDisplay = document.createElement("div");
-      rowCountDisplay.id = "row-count";
-      rowCountDisplay.style.marginTop = "10px";
-      rowCountDisplay.className = "filter-mini";
-      filterMenu.appendChild(rowCountDisplay);
-
-      // Meta counts (optional)
-      function updateMetaCounts() {
-        sevCard.meta.textContent = `${selectedSeverities.size}/4`;
-        yrCard.meta.textContent = years.length ? `${selectedYears.size}/${years.length}` : "";
-        extCard.meta.textContent = exts.length ? `${selectedExtensions.size}/${exts.length}` : "";
+      // ---- Current filter summary (badges and tags) ----
+      c.summary = () => {
         let sharesShown = 0;
         for (let id = 0; id < shares.length; id++) sharesShown += shareEnabled[id];
-        shareCard.meta.textContent = `${sharesShown}/${shares.length}`;
-      }
-      updateMetaCounts();
+        return {
+          search: searchQ,
+          severity: { on: selectedSeverities.size, total: SEVS.length, names: SEVS.filter(s => selectedSeverities.has(s)) },
+          year: { on: selectedYears.size, total: years.length, names: years.filter(y => selectedYears.has(y)) },
+          extension: { on: selectedExtensions.size, total: exts.length },
+          share: { on: sharesShown, total: shares.length },
+          flagged: filterCheckOnly,
+          hideDone: filterHideDone
+        };
+      };
 
-      // Reset filters button needs access to these built elements/arrays
-      resetBtn.addEventListener("click", () => {
-        searchInput.value = "";
-        searchQ = "";
-
-        selectedSeverities = new Set(DEFAULT_SEVERITIES);
-        selectedYears = new Set(years);
-        selectedExtensions = new Set(exts);
-        filterCheckOnly = false;
-        filterHideDone = false;
-
-        sevList.querySelectorAll("input[type=checkbox]").forEach(cb => cb.checked = true);
-        yrList.querySelectorAll("input[type=checkbox]").forEach(cb => cb.checked = true);
-
-        extFilterInput.value = "";
-        renderExtList("");
-        extList.querySelectorAll("input[type=checkbox]").forEach(cb => cb.checked = true);
-
-        shareEnabled.fill(1);
-        shareFilterInput.value = "";
-        renderShareList();
-
-        checkOnlyCb.checked = false;
-        hideDoneCb.checked = false;
-
-        page = 1;
-        applyAll();
-        updateMetaCounts();
+      // Reset one filter group (call c.refresh() afterwards)
+      c.resetGroup = name => {
+        if (name === "search") { cancelPendingSearch(); search.value = ""; searchQ = ""; }
+        if (name === "severity") { selectedSeverities = new Set(SEVS); sevCbs.forEach(cb => { cb.checked = true; }); }
+        if (name === "year") { selectedYears = new Set(years); for (const cb of yearCbs.values()) cb.checked = true; }
+        if (name === "extension") { selectedExtensions = new Set(exts); extFilter.value = ""; renderExtList(); }
+        if (name === "share") { shareEnabled.fill(1); shareFilter.value = ""; renderShareList(); }
+        if (name === "flagged") { filterCheckOnly = false; flagged.cb.checked = false; }
+        if (name === "hideDone") { filterHideDone = false; hideDone.cb.checked = false; }
+      };
+      c.reset.addEventListener("click", () => {
+        ["search", "severity", "year", "extension", "share", "flagged", "hideDone"].forEach(c.resetGroup);
+        refresh();
       });
+
+      return c;
+    }
+
+    function buildFilterMenu() {
+      const filterMenu = document.getElementById("filter-menu");
+      filterMenu.innerHTML = "";
+      const c = createFilterControls();
+      const el = c.el;
+
+      // Dropdowns (one open at a time; click outside or Escape closes)
+      let openDd = null;
+      function closeDropdown() {
+        if (!openDd) return;
+        openDd.panel.hidden = true;
+        openDd.btn.setAttribute("aria-expanded", "false");
+        openDd = null;
+      }
+      function dropdown(title, panelCls) {
+        const wrap = el("div", "fb-dd");
+        const btn = c.button("", "fb-dd-btn");
+        btn.setAttribute("aria-haspopup", "true");
+        btn.setAttribute("aria-expanded", "false");
+        const badge = el("span", "fb-badge");
+        btn.append(el("span", "", title), badge, el("span", "fb-caret", "\u25BE"));
+        const panel = el("div", "fb-panel " + panelCls);
+        panel.hidden = true;
+        const dd = { wrap, btn, badge, panel };
+        btn.addEventListener("click", () => {
+          if (openDd === dd) { closeDropdown(); return; }
+          closeDropdown();
+          panel.hidden = false;
+          // Buttons in the right half open right-aligned, so the panel stays inside the window
+          // even when the bar reflows (e.g. once the filter counts arrive)
+          const b = btn.getBoundingClientRect();
+          panel.classList.toggle("fb-right", b.left + b.width / 2 > window.innerWidth / 2);
+          // Narrow windows: nudge the panel back inside the screen
+          panel.style.transform = "";
+          const r = panel.getBoundingClientRect();
+          let dx = 0;
+          if (r.right > window.innerWidth - 8) dx = window.innerWidth - 8 - r.right;
+          if (r.left + dx < 8) dx = 8 - r.left;
+          if (dx) panel.style.transform = `translateX(${dx}px)`;
+          btn.setAttribute("aria-expanded", "true");
+          openDd = dd;
+          const input = panel.querySelector("input[type=text]");
+          if (input) input.focus();
+        });
+        wrap.append(btn, panel);
+        return dd;
+      }
+      document.addEventListener("mousedown", e => { if (openDd && !openDd.wrap.contains(e.target)) closeDropdown(); });
+      document.addEventListener("keydown", e => { if (e.key === "Escape") closeDropdown(); });
+
+      function panelHead(title, ...actions) {
+        const h = el("div", "fb-panel-head");
+        h.append(el("span", "fb-panel-title", title), el("span", "fb-grow"), ...actions);
+        return h;
+      }
+      function scroll(list) {
+        const s = el("div", "fb-scroll");
+        s.appendChild(list);
+        return s;
+      }
+
+      // Modified: year list + "modified since" shortcuts
+      const ddYear = dropdown("Modified", "fb-panel-year");
+      const quick = el("div", "fb-quick");
+      const newest = parseInt(c.years.find(y => /^\d{4}$/.test(y)) || "", 10);
+      if (!isNaN(newest)) {
+        quick.appendChild(el("span", "fb-hint", "Modified since:"));
+        for (const n of [1, 2, 3, 5]) {
+          const since = newest - n + 1;
+          const b = c.button(String(since), "fb-link", `Only files modified ${since} or later`);
+          b.addEventListener("click", () => c.setYears(c.years.filter(y => /^\d{4}$/.test(y) && +y >= since)));
+          quick.appendChild(b);
+        }
+      }
+      ddYear.panel.append(panelHead("Modified (year)", c.yearAll, c.yearNone), scroll(c.yearList), quick,
+                          el("div", "fb-hint fb-tip", "Ctrl+click a year: only that year"));
+
+      // Extension and Share: filter box + list
+      function listPanel(dd, title, parts) {
+        dd.panel.append(panelHead(title, parts.all, parts.none), parts.filter, scroll(parts.list),
+                        el("div", "fb-hint fb-tip", "Ctrl+click: only this one \u00B7 All/None apply to the listed entries"));
+      }
+      const ddExt = dropdown("Extension", "fb-panel-ext");
+      listPanel(ddExt, "Extension", c.ext);
+      const ddShare = dropdown("Share", "fb-panel-share");
+      listPanel(ddShare, "Share", c.share);
+
+      const bar = el("div", "fb-bar");
+      bar.append(c.search, c.severity, c.status, ddYear.wrap, ddExt.wrap, ddShare.wrap,
+                 el("span", "fb-grow"), c.reset);
+
+      // The count status ("Updating counts...") sits on the second line so the bar never reflows
+      const active = el("div", "fb-active");
+      const tags = el("div", "fb-tags");
+      active.append(c.rowCount, tags, c.facetStatus);
+      filterMenu.append(bar, active);
+
+      function setBadge(dd, g) {
+        dd.badge.textContent = g.on === g.total ? "all" : `${g.on}/${g.total}`;
+        dd.btn.classList.toggle("fb-filtered", g.on !== g.total);
+      }
+      function tag(text, group) {
+        const t = c.button("", "fb-tag", "Remove this filter");
+        t.append(el("span", "", text), el("span", "fb-x", "\u2715"));
+        t.addEventListener("click", () => { c.resetGroup(group); c.refresh(); });
+        tags.appendChild(t);
+      }
+      c.onChange.push(() => {
+        const s = c.summary();
+        setBadge(ddYear, s.year);
+        setBadge(ddExt, s.extension);
+        setBadge(ddShare, s.share);
+        tags.innerHTML = "";
+        if (s.search) tag(`Search: "${s.search}"`, "search");
+        if (s.severity.on < s.severity.total) tag(`Severity: ${s.severity.names.join(", ") || "none"}`, "severity");
+        if (s.year.on < s.year.total) {
+          tag(s.year.on <= 3 ? `Modified: ${s.year.names.join(", ") || "none"}` : `Modified: ${s.year.on} of ${s.year.total} years`, "year");
+        }
+        if (s.extension.on < s.extension.total) tag(`Extension: ${s.extension.on} of ${s.extension.total}`, "extension");
+        if (s.share.on < s.share.total) tag(`Share: ${s.share.on} of ${s.share.total}`, "share");
+        if (s.flagged) tag("\u2605 Flagged only", "flagged");
+        if (s.hideDone) tag("\u2713 Reviewed hidden", "hideDone");
+      });
+      c.changed();
     }
 
     // ----------------------------
@@ -2820,85 +2722,237 @@ $css = @"
   }
 
   /* =========================
-     Filter UI
+     Filter bar
      ========================= */
+  :root {
+    --fb-surface: #1c1c1c;
+    --fb-surface-hover: #2a2a2a;
+    --fb-line: #474747;
+    --fb-text-off: #8c8c8c;
+    --fb-dim: rgba(224, 224, 224, 0.6);
+    --fb-hover: rgba(255, 255, 255, 0.08);
+    --fb-accent: rgb(106, 145, 230);
+    --fb-accent-strong: rgb(74, 124, 231);
+    --fb-accent-soft: rgba(106, 145, 230, 0.16);
+    --fb-panel: #1b1b1b;
+    --fb-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    --fb-tag: #262b36;
+    --fb-tag-line: #3d4759;
+  }
+
+  html[data-theme="light"] {
+    --fb-surface: #f6f6f6;
+    --fb-surface-hover: #e6e6e6;
+    --fb-line: #bdbdbd;
+    --fb-text-off: #555;
+    --fb-dim: rgba(0, 0, 0, 0.55);
+    --fb-hover: rgba(0, 0, 0, 0.06);
+    --fb-accent-soft: rgba(106, 145, 230, 0.14);
+    --fb-panel: #ffffff;
+    --fb-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
+    --fb-tag: #e8edf7;
+    --fb-tag-line: #b8c5de;
+  }
+
   #filter-menu {
     margin: 10px 0 14px 0;
-    padding: 12px;
+    padding: 8px 10px;
     border: 1px solid #333;
     border-radius: 10px;
     background: rgba(255, 255, 255, 0.02);
   }
 
-  .filter-topbar {
-    display: flex;
-    gap: 10px;
-    align-items: center;
-    flex-wrap: wrap;
-    margin-bottom: 10px;
+  .fb-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .fb-grow { flex: 1; }
+
+  #filter-menu .fb-btn {
+    margin: 0;
+    padding: 6px 10px;
+    font-size: 12px;
+    line-height: 1.2;
+    border-radius: 4px;
   }
+  #filter-menu .fb-btn:hover,
+  #filter-menu .fb-btn:active { transform: none; }
 
-  .filter-topbar .spacer { flex: 1; }
+  #filter-menu .fb-link { padding: 2px 6px; background: none; color: var(--fb-accent); }
+  #filter-menu .fb-link:hover { background: none; text-decoration: underline; }
 
-  .filter-topbar input[type="text"] {
-    min-width: 280px;
-    padding: 7px 10px;
-    border-radius: 8px;
-    border: 1px solid #444;
-    background: rgba(255, 255, 255, 0.03);
+  #filter-menu .fb-reset { border: 1px solid var(--fb-line); background: none; color: var(--fb-accent); }
+  #filter-menu .fb-reset:hover { background: var(--fb-accent-soft); }
+
+  /* Search with an inline clear button */
+  .fb-searchwrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex: 1 1 260px;
+    min-width: 200px;
+    max-width: 460px;
+  }
+  #filter-menu input.fb-search {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 7px 30px 7px 10px;
+    border: 1px solid var(--fb-line);
+    border-radius: 4px;
+    background: var(--fb-surface);
     color: inherit;
+    font-size: 13px;
     outline: none;
   }
+  #filter-menu input.fb-search:focus { border-color: var(--fb-accent); box-shadow: 0 0 0 2px var(--fb-accent-soft); }
+  #filter-menu .fb-clear { position: absolute; right: 3px; padding: 4px 7px; background: none; color: var(--fb-dim); }
+  #filter-menu .fb-clear:hover { background: var(--fb-hover); color: inherit; }
 
-  .filter-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(220px, 1fr));
-    gap: 10px;
+  /* Severity and status toggles: segmented button groups */
+  .fb-seg { display: flex; }
+  .fb-seg-item {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: -1px;
+    padding: 5px 11px;
+    border: 1px solid var(--fb-line);
+    background: var(--fb-surface);
+    color: var(--fb-text-off);
+    font-size: 13px;
+    line-height: 1.25;
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+  }
+  .fb-seg-item:first-child { margin-left: 0; border-radius: 4px 0 0 4px; }
+  .fb-seg-item:last-child { border-radius: 0 4px 4px 0; }
+  .fb-seg-item:hover { background: var(--fb-surface-hover); color: inherit; }
+  .fb-seg-item > input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .fb-seg-item:has(> input:focus-visible) { z-index: 2; outline: 2px solid var(--fb-accent); outline-offset: 1px; }
+  .fb-seg-item .facet-count { font-size: 11px; opacity: 0.75; }
+  .fb-seg-item.facet-zero .facet-count { opacity: 0.4; }
+
+  /* A selected severity is filled with its colour (the header's B / R / Y / G colours, darkened) */
+  .fb-sev-black  { --sev-fill: #3a3a3a; --sev-line: #5c5c5c; }
+  .fb-sev-red    { --sev-fill: #8a2c2c; --sev-line: #8a2c2c; }
+  .fb-sev-yellow { --sev-fill: #806614; --sev-line: #806614; }
+  .fb-sev-green  { --sev-fill: #1f6e42; --sev-line: #1f6e42; }
+  html[data-theme="light"] .fb-sev-black { --sev-fill: #444; --sev-line: #444; }
+  .fb-seg-item[class*="fb-sev-"]:has(> input:checked) {
+    z-index: 1;
+    border-color: var(--sev-line);
+    background: var(--sev-fill);
+    color: #fff;
+  }
+  .fb-status:has(> input:checked) {
+    z-index: 1;
+    border-color: var(--fb-accent-strong);
+    background: var(--fb-accent);
+    color: #fff;
   }
 
-  @media (max-width: 1100px) {
-    .filter-grid {
-      grid-template-columns: repeat(2, minmax(220px, 1fr));
-    }
+  /* Dropdown buttons (look like select boxes) and their panels */
+  .fb-dd { position: relative; }
+  #filter-menu .fb-dd-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 9px;
+    border: 1px solid var(--fb-line);
+    background: var(--fb-surface);
+    color: inherit;
+    font-size: 13px;
   }
+  #filter-menu .fb-dd-btn:hover { background: var(--fb-surface-hover); }
+  #filter-menu .fb-dd-btn.fb-filtered,
+  #filter-menu .fb-dd-btn[aria-expanded="true"] { border-color: var(--fb-accent); }
+  .fb-badge { font-size: 11px; opacity: 0.75; }
+  .fb-filtered .fb-badge { opacity: 1; font-weight: 700; color: var(--fb-accent); }
+  .fb-caret { font-size: 10px; opacity: 0.7; }
 
-  @media (max-width: 780px) {
-    .filter-grid { grid-template-columns: 1fr; }
-
-    .filter-topbar input[type="text"] {
-      min-width: 200px;
-      width: 100%;
-    }
+  .fb-panel {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 2600; /* above the sticky table header, below the report header */
+    width: 440px;
+    max-width: calc(100vw - 24px);
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border: 1px solid var(--fb-line);
+    border-radius: 6px;
+    background: var(--fb-panel);
+    box-shadow: var(--fb-shadow);
   }
+  .fb-panel[hidden] { display: none; }
+  .fb-panel.fb-right { left: auto; right: 0; }
+  .fb-panel-year { width: 380px; }
+  .fb-panel-share { width: 560px; }
+  .fb-panel-head { display: flex; align-items: center; gap: 2px; margin-bottom: 8px; }
+  .fb-panel-title { font-size: 13px; font-weight: 700; }
+  .fb-quick { display: flex; align-items: center; gap: 2px; margin-top: 8px; }
+  .fb-hint { font-size: 11px; color: var(--fb-dim); }
+  .fb-tip { margin-top: 8px; }
 
-  details.filter-card {
-    border: 1px solid #333;
-    border-radius: 10px;
-    padding: 8px 10px;
-    background: rgba(255, 255, 255, 0.02);
-  }
-
-  /* Share card spans two grid columns (share names are long); one column on narrow screens */
-  details.filter-card.wide { grid-column: span 2; }
-
-  @media (max-width: 780px) {
-    details.filter-card.wide { grid-column: auto; }
-  }
-
-  .share-row {
-    display: flex;
+  /* Checkbox lists (years, extensions, shares) */
+  #filter-menu input.fb-list-search {
     width: 100%;
-    margin-right: 0;
-  }
-
-  .share-row .share-name { overflow-wrap: anywhere; }
-
-  .share-row .share-count {
-    margin-left: auto;
-    padding-left: 10px;
+    box-sizing: border-box;
+    margin: 0 0 6px 0;
+    padding: 5px 8px;
+    border: 1px solid var(--fb-line);
+    border-radius: 4px;
+    background: var(--fb-surface);
+    color: inherit;
     font-size: 12px;
-    opacity: 0.7;
+    outline: none;
   }
+  #filter-menu input.fb-list-search:focus { border-color: var(--fb-accent); }
+  .fb-scroll { max-height: 300px; overflow: auto; padding-right: 4px; }
+  .fb-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 1px 8px; }
+  .fb-share-list { grid-template-columns: 1fr; }
+  .fb-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 2px 4px;
+    border-radius: 4px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .fb-item:hover { background: var(--fb-hover); }
+  .fb-item input[type="checkbox"] { margin: 0; flex: none; }
+  .fb-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fb-item .facet-count { margin-left: auto; padding-left: 6px; font-size: 11px; opacity: 0.65; }
+  .fb-item.facet-zero { opacity: 0.5; }
+
+  /* Second line: visible row count + one removable tag per active filter */
+  .fb-active { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; min-height: 22px; margin-top: 8px; }
+  .fb-rowcount { font-size: 12px; opacity: 0.85; }
+  .fb-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+  #filter-menu .fb-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 6px 2px 8px;
+    border: 1px solid var(--fb-tag-line);
+    border-radius: 3px;
+    background: var(--fb-tag);
+    color: inherit;
+    font-size: 12px;
+  }
+  #filter-menu .fb-tag:hover { background: var(--fb-tag-line); }
+  .fb-x { font-size: 10px; opacity: 0.8; }
+  .fb-active .fb-facet-status { min-width: 0; margin-left: auto; }
+  .fb-facet-status:empty { display: none; }
 
   /* Pager below the table */
   .pager-bottom {
@@ -2931,27 +2985,6 @@ $css = @"
     transform: none;
   }
 
-  details.filter-card > summary {
-    cursor: pointer;
-    font-weight: 700;
-    user-select: none;
-    list-style: none;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  details.filter-card > summary::-webkit-details-marker {
-    display: none;
-  }
-
-  .filter-card .meta {
-    font-weight: 400;
-    opacity: 0.8;
-    margin-left: auto;
-    font-size: 12px;
-  }
-
   .filter-list {
     margin-top: 8px;
     display: grid;
@@ -2967,22 +3000,11 @@ $css = @"
     grid-template-columns: 1fr;
   }
 
-  .filter-scroll {
-    max-height: 180px;
-    overflow: auto;
-    padding-right: 6px;
-  }
-
   .filter-actions-row {
     display: flex;
     gap: 10px;
     flex-wrap: wrap;
     margin-top: 8px;
-  }
-
-  .filter-mini {
-    font-size: 12px;
-    opacity: 0.85;
   }
 
   .filter-inline {
@@ -2999,24 +3021,10 @@ $css = @"
     opacity: 0.8;
   }
 
-  .filter-inline.facet-zero { opacity: 0.55; }
-
   .facet-status {
     min-width: 11em;
     font-size: 12px;
     opacity: 0.75;
-  }
-
-  .ext-search {
-    width: 100%;
-    max-width: 100%;
-    box-sizing: border-box;
-    margin-top: 6px;
-    padding: 6px 8px;
-    border-radius: 8px;
-    border: 1px solid #444;
-    background: rgba(255, 255, 255, 0.03);
-    color: inherit;
   }
 
   /* =========================
@@ -3390,14 +3398,6 @@ $css = @"
   }
 
   html[data-theme="light"] #filter-menu { border: 1px solid #ccc; }
-  html[data-theme="light"] details.filter-card { border: 1px solid #ccc; }
-
-  html[data-theme="light"] .filter-topbar input[type="text"],
-  html[data-theme="light"] .ext-search {
-    border: 1px solid #ccc;
-    background: #fff;
-    color: #111;
-  }
 
   html[data-theme="light"] .hdr-link {
     border: 1px solid #ccc;
