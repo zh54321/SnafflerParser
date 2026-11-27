@@ -591,38 +591,49 @@ $Header = @'
     // ----------------------------
     // Column visibility
     // ----------------------------
+    // Table order and the table's own header names
     const COLS = [
-      { key: "check", label: "\u2605 (flagged)" },
-      { key: "done", label: "\u2713 (done)" },
-      { key: "severity", label: "Severity" },
-      { key: "rule", label: "Rule" },
-      { key: "keyword", label: "Keyword" },
-      { key: "modified", label: "Modified" },
-      { key: "unc", label: "UNC" },
-      { key: "extension", label: "Extensions" },
-      { key: "actions", label: "Actions" },
-      { key: "content", label: "Content" }
+      { key: "check", label: "\u2605", hint: "flag" },
+      { key: "done", label: "\u2713", hint: "reviewed" },
+      { key: "severity", label: "severity" },
+      { key: "rule", label: "rule" },
+      { key: "keyword", label: "keyword" },
+      { key: "modified", label: "modified" },
+      { key: "unc", label: "unc" },
+      { key: "extension", label: "extension" },
+      { key: "actions", label: "actions" },
+      { key: "content", label: "content" }
     ];
 
+    // The choice is one setting for all reports. Older versions saved it per report: such a
+    // choice is still used until a default is saved, then it is removed.
+    const COLS_DEFAULT_KEY = "snaffler_cols::default";
     function getColsKey() {
       const sha = getReportSha256();
       return sha ? `snaffler_cols::${sha}` : `snaffler_cols::${getCurrentFileName()}`;
     }
 
-    let visibleCols = new Set(COLS.map(c => c.key)); // default: all
+    const allCols = () => new Set(COLS.map(c => c.key));
+    let visibleCols = allCols();
+
+    // A saved choice, or null if missing/unreadable/empty (an empty table is never restored)
+    function readCols(key) {
+      try {
+        const arr = JSON.parse(localStorage.getItem(key) || "null");
+        if (!Array.isArray(arr)) return null;
+        const known = arr.filter(k => COLS.some(c => c.key === k));
+        return known.length ? new Set(known) : null;
+      } catch { return null; }
+    }
 
     function loadCols() {
-      try {
-        const raw = localStorage.getItem(getColsKey());
-        if (!raw) return;
-        const arr = JSON.parse(raw);
-        if (Array.isArray(arr) && arr.length) visibleCols = new Set(arr);
-      } catch {}
+      visibleCols = readCols(COLS_DEFAULT_KEY) || readCols(getColsKey()) || allCols();
     }
 
     function saveCols() {
       try {
-        localStorage.setItem(getColsKey(), JSON.stringify(Array.from(visibleCols)));
+        localStorage.setItem(COLS_DEFAULT_KEY, JSON.stringify(Array.from(visibleCols)));
+        localStorage.removeItem(getColsKey());
       } catch {}
     }
 
@@ -816,6 +827,7 @@ $Header = @'
     let selectedExtensions = null; // Set, built from data
     let filterCheckOnly = false;
     let filterHideDone = false;
+    let filterControls = null; // set by buildFilterMenu (the Hosts overview uses showOnlyShares)
 
     const DEFAULT_SEVERITIES = ["Black", "Red", "Yellow", "Green"];
     let view = []; // indexes into data[]
@@ -1504,70 +1516,58 @@ $Header = @'
     }
 
     // ----------------------------
-    // Columns modal
+    // Columns dropdown (opened and closed by the toolbar menu code)
+    // Every change applies and saves at once; the last visible column cannot be hidden.
     // ----------------------------
     function wireColumnsUi() {
-      const btn = document.getElementById("cols-btn");
-      const modal = document.getElementById("cols-modal");
-      const close = document.getElementById("cols-close");
       const list = document.getElementById("cols-list");
-      const allBtn = document.getElementById("cols-all");
-      const noneBtn = document.getElementById("cols-none");
-      const applyBtn = document.getElementById("cols-apply");
+      const reset = document.getElementById("cols-reset");
+      if (!list) return;
 
-      if (!btn || !modal || !close || !list || !allBtn || !noneBtn || !applyBtn) return;
-
-      function open() {
-        // rebuild list each time so it reflects current state
-        list.innerHTML = "";
-        for (const c of COLS) {
-          const label = document.createElement("label");
-          label.className = "filter-inline";
-
-          const cb = document.createElement("input");
-          cb.type = "checkbox";
-          cb.value = c.key;
-          cb.checked = visibleCols.has(c.key);
-
-          cb.addEventListener("change", () => {
-            if (cb.checked) visibleCols.add(c.key);
-            else visibleCols.delete(c.key);
-          });
-
-          label.appendChild(cb);
-          label.appendChild(document.createTextNode(c.label));
-          list.appendChild(label);
+      const boxes = new Map(); // column key -> checkbox
+      for (const c of COLS) {
+        const label = document.createElement("label");
+        label.className = "fb-item";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.addEventListener("change", () => {
+          if (cb.checked) visibleCols.add(c.key); else visibleCols.delete(c.key);
+          changed();
+        });
+        const name = document.createElement("span");
+        name.className = "fb-item-name";
+        name.textContent = c.label;
+        label.append(cb, name);
+        if (c.hint) {
+          const hint = document.createElement("span");
+          hint.className = "tb-cols-hint";
+          hint.textContent = c.hint;
+          label.appendChild(hint);
         }
-
-        modal.classList.add("open");
-        modal.setAttribute("aria-hidden", "false");
+        boxes.set(c.key, cb);
+        list.appendChild(label);
       }
 
-      function closeModal() {
-        modal.classList.remove("open");
-        modal.setAttribute("aria-hidden", "true");
+      function sync() {
+        for (const [key, cb] of boxes) {
+          cb.checked = visibleCols.has(key);
+          cb.disabled = cb.checked && visibleCols.size === 1;
+          cb.title = cb.disabled ? "At least one column stays visible" : "";
+        }
       }
-
-      btn.addEventListener("click", open);
-      close.addEventListener("click", closeModal);
-      modal.addEventListener("click", (e) => { if (e.target === modal) closeModal(); });
-      document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
-
-      allBtn.addEventListener("click", () => {
-        visibleCols = new Set(COLS.map(c => c.key));
-        open(); // re-render
-      });
-
-      noneBtn.addEventListener("click", () => {
-        visibleCols = new Set(); // allow empty; table will look blank
-        open(); // re-render
-      });
-
-      applyBtn.addEventListener("click", () => {
+      function changed() {
         saveCols();
         applyColsToTable();
-        closeModal();
-      });
+        sync();
+      }
+
+      if (reset) {
+        reset.addEventListener("click", () => {
+          visibleCols = allCols();
+          changed();
+        });
+      }
+      sync();
     }
 
     // ----------------------------
@@ -1915,6 +1915,15 @@ $Header = @'
         refresh();
       });
 
+      // Used by the Hosts overview: show only these shares (ids into shares[])
+      c.showOnlyShares = ids => {
+        shareEnabled.fill(0);
+        for (const id of ids) shareEnabled[id] = 1;
+        shareFilter.value = "";
+        renderShareList();
+        refresh();
+      };
+
       return c;
     }
 
@@ -1922,6 +1931,7 @@ $Header = @'
       const filterMenu = document.getElementById("filter-menu");
       filterMenu.innerHTML = "";
       const c = createFilterControls();
+      filterControls = c;
       const el = c.el;
 
       // Dropdowns (one open at a time; click outside or Escape closes)
@@ -2129,7 +2139,8 @@ $Header = @'
         });
         // Disabled buttons never fire click, so any button click is a chosen item. (Undo disables
         // itself while handling its click, so checking :disabled here would keep the menu open.)
-        panel.addEventListener("click", e => { if (e.target.closest("button")) closeMenus(); });
+        // Buttons marked data-keep-open (Columns: Reset) and checkboxes leave the menu open.
+        panel.addEventListener("click", e => { if (e.target.closest("button:not([data-keep-open])")) closeMenus(); });
       }
       document.addEventListener("mousedown", e => { if (!e.target.closest(".tb-menu")) closeMenus(); });
       document.addEventListener("keydown", e => { if (e.key === "Escape") closeMenus(); });
@@ -2152,6 +2163,201 @@ $Header = @'
       } else {
         window.addEventListener("resize", setOffsets);
       }
+    }
+
+    // ----------------------------
+    // Hosts overview (Hosts button): one row per host with its shares, findings per severity,
+    // review progress and the newest file; a host expands to its shares. Counts cover the whole
+    // report, or only the rows matching the filters ("Match current filters").
+    // ----------------------------
+    const shareList = (() => {
+      try { return JSON.parse(document.getElementById("share-data").textContent) || []; } catch { return []; }
+    })();
+    const hostOfUnc = unc => { const m = /^\\\\([^\\]+)/.exec(unc || ""); return m ? m[1] : "(other paths)"; };
+
+    function computeHostStats(onlyMatching) {
+      const hosts = new Map();
+      const newStats = () => ({ findings: 0, sev: [0, 0, 0, 0], reviewed: 0, flagged: 0, newest: 0 });
+      const getHost = label => {
+        const key = label.toLowerCase();
+        let h = hosts.get(key);
+        if (!h) { h = Object.assign({ key, label, shares: new Map() }, newStats()); hosts.set(key, h); }
+        return h;
+      };
+      const getShare = (h, key, label) => {
+        let s = h.shares.get(key);
+        if (!s) { s = Object.assign({ key, label, comment: "", listed: false, id: -1 }, newStats()); h.shares.set(key, s); }
+        return s;
+      };
+      // Readable shares from the [Share] lines (with their comment, if the log has one)
+      for (const s of shareList) {
+        const unc = String(s.unc || "");
+        if (!unc) continue;
+        const sh = getShare(getHost(hostOfUnc(unc)), unc.toLowerCase(), unc);
+        sh.listed = true;
+        sh.comment = s.comment || "";
+      }
+      // Shares of the findings (ids are what the Share filter uses)
+      shares.forEach((s, id) => { getShare(getHost(hostOfUnc(s.label)), s.key, s.label).id = id; });
+      // Findings
+      const n = onlyMatching ? view.length : rowCount;
+      for (let k = 0; k < n; k++) {
+        const i = onlyMatching ? view[k] : k;
+        const s = shares[rowShareId[i]];
+        const h = getHost(hostOfUnc(s.label));
+        const sh = getShare(h, s.key, s.label);
+        const sev = rowSevRank[i];
+        for (const t of [h, sh]) {
+          t.findings++;
+          if (sev < 4) t.sev[sev]++;
+          if (data[i].done) t.reviewed++;
+          if (data[i].check) t.flagged++;
+          if (rowTime[i] > t.newest) t.newest = rowTime[i];
+        }
+      }
+      for (const h of hosts.values()) {
+        const list = Array.from(h.shares.values());
+        h.shareCount = list.length;
+        h.sharesWithFindings = list.filter(s => s.findings > 0).length;
+        h.shareIds = list.filter(s => s.id >= 0).map(s => s.id);
+      }
+      return Array.from(hosts.values());
+    }
+
+    // Default order: most Black, then most Red, then most findings
+    const byRisk = (a, b) => (b.sev[0] - a.sev[0]) || (b.sev[1] - a.sev[1]) || (b.findings - a.findings) || a.label.localeCompare(b.label);
+
+    function hostsTableText(list, kind) {
+      const date = t => t ? new Date(t).toISOString().slice(0, 10) : "";
+      const head = ["Host", "Shares", "Shares with findings", "Findings", "Black", "Red", "Yellow", "Green", "Reviewed", "Flagged", "Newest file"];
+      const rows = list.map(h => [h.label, h.shareCount, h.sharesWithFindings, h.findings, ...h.sev, h.reviewed, h.flagged, date(h.newest)]);
+      if (kind === "md") {
+        return ["| " + head.join(" | ") + " |", "|" + head.map(() => "---").join("|") + "|", ...rows.map(r => "| " + r.join(" | ") + " |")].join("\n");
+      }
+      const q = v => /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+      return [head, ...rows].map(r => r.map(q).join(",")).join("\n");
+    }
+
+    function wireHostsOverview() {
+      const modal = document.getElementById("hosts-modal");
+      const openBtn = document.getElementById("show-hosts");
+      if (!modal || !openBtn) return;
+      const table = document.getElementById("hosts-table");
+      const search = document.getElementById("hosts-search");
+      const match = document.getElementById("hosts-match");
+      const nf = n => n.toLocaleString();
+      const date = t => t ? new Date(t).toISOString().slice(0, 10) : "";
+      const SEV = ["black", "red", "yellow", "green"];
+      const COLS = [["host", "Host"], ["shares", "Shares"], ["findings", "Findings"], ["black", "Black"], ["red", "Red"],
+                    ["yellow", "Yellow"], ["green", "Green"], ["reviewed", "Reviewed"], ["flagged", "Flagged"], ["newest", "Newest file"], ["", ""]];
+      let sortKey = "risk", sortAsc = false, listed = [];
+      const expanded = new Set();
+
+      const sortValue = (h, key) => ({
+        host: h.label.toLowerCase(), shares: h.shareCount, findings: h.findings, black: h.sev[0], red: h.sev[1],
+        yellow: h.sev[2], green: h.sev[3], reviewed: h.reviewed, flagged: h.flagged, newest: h.newest
+      })[key];
+      function sortHosts(list) {
+        if (sortKey === "risk") return list.sort(byRisk);
+        const dir = sortAsc ? 1 : -1;
+        return list.sort((a, b) => {
+          const va = sortValue(a, sortKey), vb = sortValue(b, sortKey);
+          return ((va < vb ? -1 : va > vb ? 1 : 0) * dir) || a.label.localeCompare(b.label);
+        });
+      }
+      const sevCells = sev => sev.map((n, s) => `<td class="h-num ji-s-${SEV[s]}${n ? "" : " h-0"}">${nf(n)}</td>`).join("");
+      const sharePart = label => { const p = String(label).split("\\"); return p.length > 3 ? p.slice(3).join("\\") : label; };
+
+      function render() {
+        const all = computeHostStats(match.checked);
+        const q = search.value.trim().toLowerCase();
+        listed = sortHosts(all.filter(h => !q || h.key.includes(q) || Array.from(h.shares.keys()).some(k => k.includes(q))));
+        const findings = all.reduce((t, h) => t + h.findings, 0), shareTotal = all.reduce((t, h) => t + h.shareCount, 0);
+        document.getElementById("hosts-summary").textContent =
+          `${nf(all.length)} hosts \u00B7 ${nf(shareTotal)} shares \u00B7 ${nf(findings)} findings${match.checked ? " matching the filters" : ""}`;
+
+        const arrow = key => key === sortKey ? (sortAsc ? "\u25B2" : "\u25BC") : (sortKey === "risk" && (key === "black" || key === "red") ? "\u25BC" : "");
+        table.tHead.innerHTML = "<tr>" + COLS.map(([key, label]) => key
+          ? `<th data-key="${key}" class="${key === "host" ? "" : "h-num"}">${label}<span class="h-arrow">${arrow(key)}</span></th>`
+          : "<th></th>").join("") + "</tr>";
+
+        const rows = [];
+        for (const h of listed) {
+          const open = expanded.has(h.key);
+          rows.push(`<tr class="h-row${h.findings ? "" : " h-zero"}">
+            <td class="h-name"><button type="button" class="h-caret" data-toggle="${escapeHtml(h.key)}" aria-expanded="${open}" title="${open ? "Hide" : "Show"} shares">${open ? "\u25BE" : "\u25B8"}</button><span data-toggle="${escapeHtml(h.key)}">${escapeHtml(h.label)}</span></td>
+            <td class="h-num">${nf(h.shareCount)} <span class="h-dim">\u00B7 ${nf(h.sharesWithFindings)} with findings</span></td>
+            <td class="h-num"><b>${nf(h.findings)}</b></td>${sevCells(h.sev)}
+            <td class="h-num">${nf(h.reviewed)}</td><td class="h-num">${nf(h.flagged)}</td>
+            <td class="h-num h-dim">${date(h.newest)}</td>
+            <td class="h-act">${h.findings ? `<button type="button" class="h-only" data-host="${escapeHtml(h.key)}" title="Show only this host's shares in the table">Show only</button>` : ""}</td>
+          </tr>`);
+          if (!open) continue;
+          for (const s of Array.from(h.shares.values()).sort(byRisk)) {
+            rows.push(`<tr class="h-share${s.findings ? "" : " h-zero"}">
+              <td class="h-name h-sub"><span class="h-mono">${escapeHtml(sharePart(s.label))}</span>${s.comment ? ` <span class="hosts-comment">(${escapeHtml(s.comment)})</span>` : ""}</td>
+              <td class="h-num h-dim">${s.listed ? "" : "not in share list"}</td>
+              <td class="h-num"><b>${nf(s.findings)}</b></td>${sevCells(s.sev)}
+              <td class="h-num">${nf(s.reviewed)}</td><td class="h-num">${nf(s.flagged)}</td>
+              <td class="h-num h-dim">${date(s.newest)}</td>
+              <td class="h-act">${s.findings && s.id >= 0 ? `<button type="button" class="h-only" data-share-id="${s.id}" title="Show only this share in the table">Show only</button>` : ""}</td>
+            </tr>`);
+          }
+        }
+        table.tBodies[0].innerHTML = rows.join("");
+      }
+
+      const isOpen = () => modal.classList.contains("open");
+      function open() {
+        modal.classList.add("open");
+        modal.setAttribute("aria-hidden", "false");
+        render();
+        search.focus();
+      }
+      function close() {
+        modal.classList.remove("open");
+        modal.setAttribute("aria-hidden", "true");
+      }
+      function copy(btn, kind) {
+        copyToClipboard(hostsTableText(listed, kind));
+        const old = btn.textContent;
+        btn.textContent = "Copied";
+        setTimeout(() => { btn.textContent = old; }, 1200);
+      }
+
+      openBtn.addEventListener("click", open);
+      document.getElementById("hosts-close").addEventListener("click", close);
+      modal.addEventListener("click", e => { if (e.target === modal) close(); });
+      document.addEventListener("keydown", e => { if (e.key === "Escape" && isOpen()) close(); });
+      search.addEventListener("input", render);
+      match.addEventListener("change", render);
+      document.getElementById("hosts-copy-md").addEventListener("click", e => copy(e.currentTarget, "md"));
+      document.getElementById("hosts-copy-csv").addEventListener("click", e => copy(e.currentTarget, "csv"));
+
+      table.addEventListener("click", e => {
+        const th = e.target.closest("th[data-key]");
+        if (th) {
+          const key = th.dataset.key;
+          if (sortKey === key) sortAsc = !sortAsc; else { sortKey = key; sortAsc = key === "host"; }
+          render();
+          return;
+        }
+        const toggle = e.target.closest("[data-toggle]");
+        if (toggle) {
+          const key = toggle.dataset.toggle;
+          if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
+          render();
+          return;
+        }
+        const only = e.target.closest(".h-only");
+        if (only && filterControls) {
+          const ids = only.dataset.host
+            ? (listed.find(h => h.key === only.dataset.host) || { shareIds: [] }).shareIds
+            : [Number(only.dataset.shareId)];
+          filterControls.showOnlyShares(ids);
+          close();
+        }
+      });
     }
 
     // ----------------------------
@@ -2616,6 +2822,7 @@ $Header = @'
     wirePageJump();
     wireBulkBar();
     wireToolbar();
+    wireHostsOverview();
     applyAll();
   });
 </script>
@@ -3172,34 +3379,13 @@ $css = @"
   #loot-table th[data-col="check"],
   #loot-table th[data-col="done"] { padding-left: 0; padding-right: 0; }
 
-  .filter-list {
-    margin-top: 8px;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(140px, 1fr));
-    gap: 6px 10px;
-  }
-
-  .filter-list.threecol {
-    grid-template-columns: repeat(3, minmax(120px, 1fr));
-  }
-
-  .filter-list.onecol {
-    grid-template-columns: 1fr;
-  }
-
-  .filter-actions-row {
-    display: flex;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-top: 8px;
-  }
-
-  .filter-inline {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    margin-right: 12px;
-  }
+  /* Columns dropdown: one list in table order and a reset */
+  .tb-cols-panel { min-width: 230px; }
+  .tb-cols-list { display: flex; flex-direction: column; padding: 2px 4px; }
+  .tb-cols-list .fb-item { padding: 3px 6px; }
+  .tb-cols-list .fb-item:has(input:disabled) { cursor: default; }
+  .tb-cols-list .fb-item:has(input:disabled) .fb-item-name { opacity: 0.6; }
+  .tb-cols-hint { font-size: 12px; color: var(--fb-dim); } /* right after the symbol: "* flag" */
 
   .facet-count {
     font-size: 12px;
@@ -3603,6 +3789,78 @@ $css = @"
   html[data-theme="light"] .ji-s-yellow { color: #b58f00; }
   html[data-theme="light"] .ji-s-green  { color: #1e8e4e; }
 
+  /* Hosts overview: sortable host table; hosts expand to their shares */
+  .modal.hosts-modal { width: min(1180px, 96vw); max-height: 88vh; border-radius: 6px; }
+  .hosts-modal .modal-header { padding: 10px 14px; gap: 14px; }
+  .hosts-modal .modal-title { font-size: 15px; }
+  .hosts-modal .modal-body { padding: 10px 14px 14px; }
+  .hosts-modal .modal-close { margin: 0; padding: 6px 12px; border-radius: 4px; }
+  .hosts-modal button:hover,
+  .hosts-modal button:active { transform: none; }
+  .hosts-summary { font-size: 12px; color: var(--fb-dim); }
+  .hosts-match { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 13px; white-space: nowrap; cursor: pointer; }
+  .hosts-match input { margin: 0; }
+  .hosts-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .hosts-grow { flex: 1; }
+  #hosts-search {
+    width: 260px;
+    padding: 6px 9px;
+    border: 1px solid var(--fb-line);
+    border-radius: 4px;
+    background: var(--fb-surface);
+    color: inherit;
+    font-size: 13px;
+    outline: none;
+  }
+  #hosts-search:focus { border-color: var(--fb-accent); }
+  .hosts-tools button {
+    margin: 0;
+    padding: 5px 10px;
+    border: 1px solid var(--fb-line);
+    border-radius: 4px;
+    background: var(--fb-surface);
+    color: inherit;
+    font-size: 12px;
+  }
+  .hosts-tools button:hover { background: var(--fb-surface-hover); }
+
+  .hosts-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .hosts-table th {
+    position: sticky;
+    top: -10px; /* the modal body's top padding */
+    z-index: 1;
+    padding: 6px 8px;
+    font-size: 12px;
+    white-space: nowrap;
+    user-select: none;
+  }
+  .hosts-table td { padding: 5px 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .hosts-table .h-num { text-align: right; }
+  .hosts-table .h-arrow { margin-left: 3px; font-size: 10px; color: var(--fb-accent); }
+  html[data-theme="light"] .hosts-table .h-arrow { color: #fff; }
+  .hosts-table td.h-name { white-space: normal; overflow-wrap: anywhere; }
+  .hosts-table td.h-name [data-toggle] { cursor: pointer; }
+  .hosts-table td.h-sub { padding-left: 34px; }
+  .hosts-table tr.h-share td { font-size: 12.5px; }
+  .hosts-table tbody tr:hover td:nth-child(n) { background-color: var(--fb-hover) !important; }
+  .h-dim { color: var(--fb-dim); font-weight: 400; }
+  .h-0 { opacity: 0.35; }
+  .h-zero { opacity: 0.55; }
+  .h-mono { font-family: Consolas, "Cascadia Mono", Menlo, monospace; font-size: 12.5px; }
+  .hosts-comment { font-size: 11px; color: var(--fb-dim); } /* share comment, e.g. "(Remote Admin)" */
+  .hosts-table .h-caret { width: 20px; margin: 0 6px 0 0; padding: 0; border: none; background: none; color: var(--fb-dim); font-size: 12px; }
+  .hosts-table .h-caret:hover { background: none; color: inherit; }
+  .hosts-table .h-only {
+    margin: 0;
+    padding: 2px 8px;
+    border: 1px solid var(--fb-line);
+    border-radius: 3px;
+    background: none;
+    color: var(--fb-accent);
+    font-size: 11px;
+  }
+  .hosts-table .h-only:hover { background: var(--fb-surface-hover); }
+
   /* Search highlights */
   mark.hit {
     padding: 0 2px;
@@ -3717,6 +3975,7 @@ $titleAndTable = @"
     <a class="hdr-link" href="https://github.com/zh54321/snaffler_parser" target="_blank" rel="noopener">
       Repo &#8599;
     </a>
+    <button id="show-hosts" type="button" title="Hosts with their shares, findings and review progress">Hosts</button>
     <button id="show-input-info" type="button">Job Info</button>
     <button id="save-html" type="button">Save HTML</button>
     <button id="theme-toggle" type="button" title="Toggle theme">Light mode</button>
@@ -3757,29 +4016,20 @@ $titleAndTable = @"
       <button id="bulk-undo" type="button" role="menuitem" disabled>Undo</button>
     </div>
   </div>
-  <button id="cols-btn" type="button" title="Choose visible columns">Columns</button>
+  <div class="tb-menu">
+    <button id="cols-btn" type="button" class="tb-menu-btn" aria-haspopup="true" aria-expanded="false" title="Choose visible columns">Columns<span class="tb-caret">&#9662;</span></button>
+    <div class="tb-menu-panel tb-cols-panel" hidden>
+      <div class="tb-menu-note">Visible columns (applied at once)</div>
+      <div id="cols-list" class="tb-cols-list"></div>
+      <div class="tb-menu-sep"></div>
+      <button id="cols-reset" type="button" data-keep-open>Reset to default (all columns)</button>
+    </div>
+  </div>
   <button id="toggle-readable" type="button" aria-pressed="false" title="Show content with escape sequences decoded (experimental)">Unescape</button>
   <button id="export-csv" type="button" title="Export the rows matching the current filters to CSV">Export CSV</button>
   <button id="reset-progress" type="button" class="tb-danger" title="Delete all flags and reviewed marks of this report">Reset marks&#8230;</button>
 </div>
 
-<div id="cols-modal" class="modal-overlay" aria-hidden="true">
-  <div class="modal">
-    <div class="modal-header">
-      <div class="modal-title">Visible Columns</div>
-      <button id="cols-close" class="modal-close" type="button">Close</button>
-    </div>
-    <div class="modal-body">
-      <div id="cols-list" class="filter-list threecol"></div>
-
-      <div class="filter-actions-row" style="margin-top:12px;">
-        <button id="cols-all" type="button">All</button>
-        <button id="cols-none" type="button">None</button>
-        <button id="cols-apply" type="button">Apply</button>
-      </div>
-    </div>
-  </div>
-</div>
 
 
 
@@ -3827,6 +4077,14 @@ $titleAndTable = @"
 $json = ConvertTo-Json -InputObject @($object) -Depth 6 -Compress
 $json = $json -replace '</script', '<\/script'
 $dataBlob = "<script id='loot-data' type='application/json'>$json</script>"
+
+# Share list for the Hosts overview: every readable share from the [Share] lines (so hosts and
+# shares without findings show up too), with its comment if the log has one
+$shareList = @(foreach ($shareUnc in $sharesSet) {
+  [pscustomobject]@{ unc = $shareUnc; comment = $(if ($shareComments.ContainsKey($shareUnc)) { $shareComments[$shareUnc] } else { '' }) }
+})
+$shareJson = (ConvertTo-Json -InputObject $shareList -Compress) -replace '</', '<\/'
+$shareBlob = "<script id='share-data' type='application/json'>$shareJson</script>"
 
 # ---------------- Compose & write final HTML ----------------
 
@@ -3913,7 +4171,30 @@ $inputInfo = @"
 
 
 # Put inputInfo + skeleton table + json blob into body
-$body = "$inputInfo $titleAndTable $dataBlob"
+# Hosts overview (filled by the page from the findings and the share list)
+$hostsModal = @'
+<div id="hosts-modal" class="modal-overlay" aria-hidden="true">
+  <div class="modal hosts-modal" role="dialog" aria-labelledby="hosts-title">
+    <div class="modal-header">
+      <div class="modal-title" id="hosts-title">Hosts</div>
+      <span class="hosts-summary" id="hosts-summary"></span>
+      <label class="hosts-match" title="Count only the findings that match the current filters and search"><input type="checkbox" id="hosts-match"> Match current filters</label>
+      <button id="hosts-close" class="modal-close" type="button">Close</button>
+    </div>
+    <div class="modal-body">
+      <div class="hosts-tools">
+        <input id="hosts-search" type="text" placeholder="Filter hosts or shares&#8230; (e.g. fs01)" autocomplete="off" spellcheck="false">
+        <span class="hosts-grow"></span>
+        <button id="hosts-copy-md" type="button" title="Copy the hosts listed below as a Markdown table">Copy as Markdown</button>
+        <button id="hosts-copy-csv" type="button" title="Copy the hosts listed below as CSV">Copy as CSV</button>
+      </div>
+      <table class="hosts-table" id="hosts-table"><thead></thead><tbody></tbody></table>
+    </div>
+  </div>
+</div>
+'@
+
+$body = "$inputInfo $hostsModal $titleAndTable $dataBlob $shareBlob"
 
 $htmlOutput = ConvertTo-Html -Head $css,$Header -Body $body
 
@@ -3982,6 +4263,8 @@ if (!(Test-Path -LiteralPath $inpath -PathType Leaf)) {
 
 		# Share container (findings are collected by the parse loop below)
 		$sharesSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+		# Share comment per UNC (e.g. "Remote Admin"), only if the [Share] lines carry one
+		$shareComments = [System.Collections.Generic.Dictionary[string,string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
 
 		$baseInfo = [PsCustomObject]@{
@@ -4103,11 +4386,14 @@ $files = @(foreach ($raw in [System.IO.File]::ReadLines($inPath)) {
 
 
         if ($typ -eq "[Share]") {
-            # In current format, UNC is column index 4 (0-based): user, time, typ, color, unc, rights
+            # Columns (0-based): user, time, typ, color, unc, rights[, share comment if the log has one]
             if ($cols.Length -gt 4) {
                 $shareUnc = $cols[4]
                 if ($shareUnc -match '\S') {
                     [void]$sharesSet.Add($shareUnc)
+                    if ($cols.Length -gt 6 -and $cols[6] -match '\S' -and -not $shareComments.ContainsKey($shareUnc)) {
+                        $shareComments[$shareUnc] = $cols[6].Trim()
+                    }
                 }
             }
             continue
