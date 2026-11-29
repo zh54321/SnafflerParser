@@ -42,7 +42,7 @@
 	.\snafflerparser.ps1 -in mysnaffleroutput.tvs
 	(will try to load mysnaffleroutput.tvs in HTML, CSV and TXT format)
 	.Example
-	.\snafflerparser.ps1 outformat csv -split
+	.\snafflerparser.ps1 -outformat csv -split
 	(will store results as CSV and split the files by severity)
 	.Example
 	.\snafflerparser.ps1 -sort unc
@@ -664,6 +664,13 @@ $Header = @'
     let progressSaveTimer = null;
     const dirtyRows = new Set(); // row indexes changed since the last save
 
+    function warnBrowserSaving(error) {
+      console.warn("Browser saving unavailable:", error);
+      const warning = document.getElementById("browser-save-warning");
+      warning.textContent = "Browser saving is unavailable. Export progress to keep your changes.";
+      warning.hidden = false;
+    }
+
     function rowId(i) {
       const id = data[i].id;
       return (Number.isInteger(id) && id >= 0) ? id : i;
@@ -695,28 +702,32 @@ $Header = @'
 
     // Marks as currently stored (possibly written by another report of the same input)
     function readStoredMarks() {
+      const empty = { check: new Uint8Array(0), done: new Uint8Array(0), readable: true };
+      let raw;
+      try { raw = localStorage.getItem(getMarksKey()); }
+      catch (e) {
+        warnBrowserSaving(e);
+        return { ...empty, readable: false };
+      }
       try {
-        const saved = JSON.parse(localStorage.getItem(getMarksKey()) || "null");
+        const saved = JSON.parse(raw || "null");
         if (saved && saved.v === 2) {
           return { check: base64ToBytes(saved.check), done: base64ToBytes(saved.done) };
         }
       } catch (e) {
         console.warn("Failed to read stored marks:", e);
       }
-      return { check: new Uint8Array(0), done: new Uint8Array(0) };
+      return empty;
     }
 
     function loadProgressFromLocalStorage() {
       const stored = readStoredMarks();
       for (let i = 0; i < data.length; i++) {
         const id = rowId(i);
-        const c = getBit(stored.check, id), d = getBit(stored.done, id);
-        // Rows marked in storage take the stored state; other rows keep the state
-        // embedded by "Save HTML" (if any)
-        if (c || d) {
-          data[i].check = c;
-          data[i].done = d;
-        }
+        // Browser storage is the source of persisted marks. Missing bits are unchecked,
+        // including rows whose two marks have both been explicitly cleared.
+        data[i].check = getBit(stored.check, id);
+        data[i].done = getBit(stored.done, id);
       }
     }
 
@@ -727,6 +738,7 @@ $Header = @'
         // Re-read and change only the rows edited here, so marks set in other reports
         // of the same input (e.g. open in another tab) are kept
         const stored = readStoredMarks();
+        if (stored.readable === false) return; // Cannot safely merge marks without reading them.
         let maxId = 0;
         for (const i of dirtyRows) maxId = Math.max(maxId, rowId(i));
         const size = Math.max(stored.check.length, stored.done.length, (maxId >> 3) + 1);
@@ -740,8 +752,9 @@ $Header = @'
 
         localStorage.setItem(getMarksKey(), JSON.stringify({ v: 2, check: bytesToBase64(check), done: bytesToBase64(done) }));
         dirtyRows.clear();
+        document.getElementById("browser-save-warning").hidden = true;
       } catch (e) {
-        console.warn("Failed to save progress:", e);
+        warnBrowserSaving(e);
       }
     }
 
@@ -1209,7 +1222,7 @@ $Header = @'
     function applyTheme(theme) {
       const t = (theme === "light") ? "light" : "dark";
       document.documentElement.setAttribute("data-theme", t);
-      localStorage.setItem(THEME_KEY, t);
+      try { localStorage.setItem(THEME_KEY, t); } catch (e) { warnBrowserSaving(e); }
 
       // update button label if it exists
       const btn = document.getElementById("theme-toggle");
@@ -1217,7 +1230,8 @@ $Header = @'
     }
 
     function initTheme() {
-      const saved = localStorage.getItem(THEME_KEY);
+      let saved;
+      try { saved = localStorage.getItem(THEME_KEY); } catch (e) { warnBrowserSaving(e); }
       applyTheme(saved || "dark");
     }
 
@@ -1437,31 +1451,143 @@ $Header = @'
     }
 
     // ----------------------------
-    // Save HTML (with embedded state)
+    // Portable review progress (independent of report sorting and active filters)
     // ----------------------------
-    function updateCheckboxAttributesForSave() {
-      // Ensure current page checkboxes have checked attrs
-      document.querySelectorAll("#loot-body input[type='checkbox']").forEach(cb => {
-        if (cb.checked) cb.setAttribute("checked", "checked");
-        else cb.removeAttribute("checked");
-      });
+    let progressRowsById = null;
 
-      // IMPORTANT: write all checkbox states into JSON blob so saved HTML reloads state
-      dataEl.textContent = JSON.stringify(data).replace(/<\/script/gi, "<\\/script");
+    function setProgressMessage(message, isError = false) {
+      const status = document.getElementById("progress-feedback");
+      status.textContent = message;
+      status.dataset.state = isError ? "error" : "success";
+      status.hidden = false;
     }
 
-    function saveStateToHTML() {
-      updateCheckboxAttributesForSave();
-      const html = document.documentElement.outerHTML;
-      const blob = new Blob([html], { type: "text/html" });
+    function getProgressIdentity() {
+      const sha = getReportSha256();
+      if (!/^[a-f0-9]{64}$/i.test(sha)) {
+        throw new Error("This report has no valid input fingerprint. Regenerate it to transfer progress.");
+      }
+      return sha.toLowerCase();
+    }
 
-      const currentFileName = getCurrentFileName();
-      const newFileName = currentFileName.replace(/\.html$/, "") + "_save.html";
+    function getProgressRowsById() {
+      if (!progressRowsById) {
+        const rows = new Map();
+        for (let i = 0; i < data.length; i++) {
+          const id = data[i].id;
+          // Progress files must never use row positions as a substitute for stable IDs.
+          if (!Number.isSafeInteger(id) || id <= 0 || rows.has(id)) {
+            throw new Error("This report has invalid finding IDs. Regenerate it to transfer progress.");
+          }
+          rows.set(id, i);
+        }
+        progressRowsById = rows;
+      }
+      return progressRowsById;
+    }
 
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(blob);
-      link.download = newFileName;
-      link.click();
+    function buildProgressSnapshot() {
+      const inputSha256 = getProgressIdentity();
+      const findings = Array.from(getProgressRowsById(), ([id, i]) => ({
+        id, check: !!data[i].check, done: !!data[i].done
+      })).sort((a, b) => a.id - b.id);
+      return { format: "snaffler-progress", version: 1, inputSha256, exportedAt: new Date().toISOString(), findings };
+    }
+
+    function exportProgress() {
+      try {
+        const snapshot = buildProgressSnapshot();
+        const blob = new Blob([JSON.stringify(snapshot)], { type: "application/json" });
+        const link = document.createElement("a");
+        const url = URL.createObjectURL(blob);
+        try {
+          link.href = url;
+          link.download = getCurrentFileName().replace(/\.html$/i, "") + "_progress.json";
+          document.body.appendChild(link);
+          link.click();
+        } finally {
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 2000);
+        }
+        setProgressMessage(`Progress download started for ${snapshot.findings.length.toLocaleString()} findings.`);
+      } catch (e) { setProgressMessage(e.message, true); }
+    }
+
+    function restoreProgressSnapshot(snapshot) {
+      const sha = getProgressIdentity();
+      if (!snapshot || snapshot.format !== "snaffler-progress") {
+        throw new Error("Choose a SnafflerParser progress JSON file.");
+      }
+      if (snapshot.version !== 1) throw new Error("This progress file version is not supported.");
+      if (typeof snapshot.inputSha256 !== "string" || !/^[a-f0-9]{64}$/i.test(snapshot.inputSha256) ||
+          snapshot.inputSha256.toLowerCase() !== sha) {
+        throw new Error("This progress file belongs to a different Snaffler input. The input SHA256 must match.");
+      }
+      if (!Array.isArray(snapshot.findings)) throw new Error("The progress file has no valid findings list.");
+
+      // Validate every record before applying any changes, including entries outside this report.
+      const rows = getProgressRowsById(), seen = new Set(), changes = [];
+      for (const finding of snapshot.findings) {
+        if (!finding || !Number.isSafeInteger(finding.id) || finding.id <= 0 || seen.has(finding.id) ||
+            typeof finding.check !== "boolean" || typeof finding.done !== "boolean") {
+          throw new Error("The progress file contains invalid or duplicate finding IDs or checkbox states.");
+        }
+        seen.add(finding.id);
+        const i = rows.get(finding.id);
+        if (i !== undefined) changes.push([i, finding.check, finding.done]);
+      }
+
+      const result = { restored: changes.length, ignored: snapshot.findings.length - changes.length };
+      if (!changes.length) {
+        setProgressMessage("No findings in this progress file match this report. No marks were changed.");
+        return result;
+      }
+      for (const [i, check, done] of changes) {
+        data[i].check = check;
+        data[i].done = done;
+      }
+      queueSaveMarks(changes.map(([i]) => i));
+      saveProgressNow();
+      lastBulk = null;
+      page = 1;
+      applyAll();
+      setProgressMessage(`Imported progress for ${result.restored.toLocaleString()} findings.` +
+        (result.ignored ? ` ${result.ignored.toLocaleString()} entries are outside this report and were ignored.` : ""));
+      return result;
+    }
+
+    async function importProgressFile(file) {
+      try {
+        const text = await file.text();
+        let snapshot;
+        try { snapshot = JSON.parse(text); }
+        catch { throw new Error("This file is not valid JSON. Choose a SnafflerParser progress JSON file."); }
+        return restoreProgressSnapshot(snapshot);
+      } catch (e) {
+        setProgressMessage(e.message, true);
+        return null;
+      }
+    }
+
+    function wireProgressTransfer() {
+      const exportBtn = document.getElementById("export-progress");
+      const importBtn = document.getElementById("import-progress");
+      const input = document.getElementById("progress-file");
+      try { getProgressIdentity(); getProgressRowsById(); }
+      catch (e) {
+        exportBtn.disabled = importBtn.disabled = true;
+        setProgressMessage(e.message, true);
+        return;
+      }
+      exportBtn.addEventListener("click", exportProgress);
+      importBtn.addEventListener("click", () => input.click());
+      input.addEventListener("change", async () => {
+        const file = input.files[0];
+        if (!file) return;
+        importBtn.disabled = true;
+        try { await importProgressFile(file); }
+        finally { input.value = ""; importBtn.disabled = false; }
+      });
     }
 
     // ----------------------------
@@ -1574,8 +1700,7 @@ $Header = @'
     // Header wiring (buttons + modals)
     // ----------------------------
     function wireHeader() {
-      const saveBtn = document.getElementById("save-html");
-      if (saveBtn) saveBtn.addEventListener("click", saveStateToHTML);
+      wireProgressTransfer();
 
       const exportCsvBtn = document.getElementById("export-csv");
       if (exportCsvBtn) exportCsvBtn.addEventListener("click", exportCurrentViewToCsv);
@@ -1923,6 +2048,12 @@ $Header = @'
         renderShareList();
         refresh();
       };
+      // Used by the Hosts overview (Hide / Unhide): show or hide these shares, keep the others
+      c.setSharesShown = (ids, on) => {
+        for (const id of ids) shareEnabled[id] = on ? 1 : 0;
+        renderShareList();
+        refresh();
+      };
 
       return c;
     }
@@ -2168,74 +2299,116 @@ $Header = @'
     // ----------------------------
     // Hosts overview (Hosts button): one row per host with its shares, findings per severity,
     // review progress and the newest file; a host expands to its shares. Counts cover the whole
-    // report, or only the rows matching the filters ("Match current filters").
+    // report, or only the rows matching the filters ("Match current filters"). "Show only" and
+    // "Hide" / "Unhide" set the table's Share filter for a host or a share.
     // ----------------------------
     const shareList = (() => {
       try { return JSON.parse(document.getElementById("share-data").textContent) || []; } catch { return []; }
     })();
     const hostOfUnc = unc => { const m = /^\\\\([^\\]+)/.exec(unc || ""); return m ? m[1] : "(other paths)"; };
 
-    function computeHostStats(onlyMatching) {
-      const hosts = new Map();
-      const newStats = () => ({ findings: 0, sev: [0, 0, 0, 0], reviewed: 0, flagged: 0, newest: 0 });
-      const getHost = label => {
-        const key = label.toLowerCase();
-        let h = hosts.get(key);
-        if (!h) { h = Object.assign({ key, label, shares: new Map() }, newStats()); hosts.set(key, h); }
-        return h;
-      };
-      const getShare = (h, key, label) => {
-        let s = h.shares.get(key);
-        if (!s) { s = Object.assign({ key, label, comment: "", listed: false, id: -1 }, newStats()); h.shares.set(key, s); }
+    // Hosts and their shares (from the share list and the findings) never change, so they are
+    // built once, on the first open. Host and share keys are lower-case.
+    let hostIndex = null;
+    function buildHostIndex() {
+      const hosts = new Map(), shareByKey = new Map();
+      const getShare = (key, label) => {
+        let s = shareByKey.get(key);
+        if (!s) {
+          const hostLabel = hostOfUnc(label), hostKey = hostLabel.toLowerCase();
+          let h = hosts.get(hostKey);
+          if (!h) { h = { key: hostKey, label: hostLabel, shares: [] }; hosts.set(hostKey, h); }
+          s = { key, label, comment: "", listed: false, id: -1 };
+          shareByKey.set(key, s);
+          h.shares.push(s);
+        }
         return s;
       };
       // Readable shares from the [Share] lines (with their comment, if the log has one)
       for (const s of shareList) {
         const unc = String(s.unc || "");
         if (!unc) continue;
-        const sh = getShare(getHost(hostOfUnc(unc)), unc.toLowerCase(), unc);
+        const sh = getShare(unc.toLowerCase(), unc);
         sh.listed = true;
         sh.comment = s.comment || "";
       }
       // Shares of the findings (ids are what the Share filter uses)
-      shares.forEach((s, id) => { getShare(getHost(hostOfUnc(s.label)), s.key, s.label).id = id; });
-      // Findings
-      const n = onlyMatching ? view.length : rowCount;
-      for (let k = 0; k < n; k++) {
-        const i = onlyMatching ? view[k] : k;
-        const s = shares[rowShareId[i]];
-        const h = getHost(hostOfUnc(s.label));
-        const sh = getShare(h, s.key, s.label);
-        const sev = rowSevRank[i];
-        for (const t of [h, sh]) {
-          t.findings++;
-          if (sev < 4) t.sev[sev]++;
-          if (data[i].done) t.reviewed++;
-          if (data[i].check) t.flagged++;
-          if (rowTime[i] > t.newest) t.newest = rowTime[i];
-        }
+      shares.forEach((s, id) => { getShare(s.key, s.label).id = id; });
+      const list = Array.from(hosts.values());
+      for (const h of list) {
+        h.shareCount = h.shares.length;
+        h.shareIds = h.shares.filter(s => s.id >= 0).map(s => s.id);
+        h.search = h.key + "\n" + h.shares.map(s => s.key).join("\n"); // what the search box matches
       }
-      for (const h of hosts.values()) {
-        const list = Array.from(h.shares.values());
-        h.shareCount = list.length;
-        h.sharesWithFindings = list.filter(s => s.findings > 0).length;
-        h.shareIds = list.filter(s => s.id >= 0).map(s => s.id);
-      }
-      return Array.from(hosts.values());
+      return list;
     }
 
-    // Default order: most Black, then most Red, then most findings
-    const byRisk = (a, b) => (b.sev[0] - a.sev[0]) || (b.sev[1] - a.sev[1]) || (b.findings - a.findings) || a.label.localeCompare(b.label);
+    // Counts per share in one pass over the findings (by share id), then summed up per host
+    function computeHostStats(onlyMatching) {
+      if (!hostIndex) hostIndex = buildHostIndex();
+      const n = shares.length; // slot n stays 0: listed shares without findings (id -1)
+      const count = new Uint32Array(n + 1), sev = new Uint32Array((n + 1) * 4), reviewed = new Uint32Array(n + 1),
+            flagged = new Uint32Array(n + 1), newest = new Float64Array(n + 1);
+      const rows = onlyMatching ? view.length : rowCount;
+      for (let k = 0; k < rows; k++) {
+        const i = onlyMatching ? view[k] : k;
+        const id = rowShareId[i], r = data[i];
+        count[id]++;
+        if (rowSevRank[i] < 4) sev[id * 4 + rowSevRank[i]]++;
+        if (r.done) reviewed[id]++;
+        if (r.check) flagged[id]++;
+        if (rowTime[i] > newest[id]) newest[id] = rowTime[i];
+      }
+      for (const h of hostIndex) {
+        h.findings = 0; h.sev = [0, 0, 0, 0]; h.reviewed = 0; h.flagged = 0; h.newest = 0; h.sharesWithFindings = 0;
+        for (const s of h.shares) {
+          const j = s.id >= 0 ? s.id : n;
+          s.findings = count[j];
+          s.sev = [sev[j * 4], sev[j * 4 + 1], sev[j * 4 + 2], sev[j * 4 + 3]];
+          s.reviewed = reviewed[j];
+          s.flagged = flagged[j];
+          s.newest = newest[j];
+          h.findings += s.findings;
+          for (let v = 0; v < 4; v++) h.sev[v] += s.sev[v];
+          h.reviewed += s.reviewed;
+          h.flagged += s.flagged;
+          if (s.newest > h.newest) h.newest = s.newest;
+          if (s.findings) h.sharesWithFindings++;
+        }
+      }
+      return hostIndex;
+    }
 
-    function hostsTableText(list, kind) {
+    // Name order on the lower-case keys (plain string compare: localeCompare is slow with
+    // thousands of hosts, and most of them tie on 0 findings)
+    const byKey = (a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+    // Default order: most Black, then most Red, then most findings
+    const byRisk = (a, b) => (b.sev[0] - a.sev[0]) || (b.sev[1] - a.sev[1]) || (b.findings - a.findings) || byKey(a, b);
+
+    // CSV of the listed hosts. kind "csv": one row per host; "shares": one row per share of those
+    // hosts (with a search that matches share names only, just those shares), in risk order
+    function hostsTableText(list, kind, query = "") {
       const date = t => t ? new Date(t).toISOString().slice(0, 10) : "";
+      const csv = table => {
+        const q = v => /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+        return table.map(r => r.map(q).join(",")).join("\n");
+      };
+      if (kind === "shares") {
+        const head = ["Host", "Share", "UNC", "Comment", "Findings", "Black", "Red", "Yellow", "Green", "Reviewed", "Flagged", "Newest file"];
+        const rows = [];
+        for (const h of list) {
+          const wholeHost = !query || h.key.includes(query);
+          for (const s of h.shares) {
+            if (!wholeHost && !s.key.includes(query)) continue;
+            const name = String(s.label).split("\\").slice(3).join("\\") || s.label;
+            rows.push([h.label, name, s.label, s.comment, s.findings, ...s.sev, s.reviewed, s.flagged, date(s.newest)]);
+          }
+        }
+        return csv([head, ...rows]);
+      }
       const head = ["Host", "Shares", "Shares with findings", "Findings", "Black", "Red", "Yellow", "Green", "Reviewed", "Flagged", "Newest file"];
       const rows = list.map(h => [h.label, h.shareCount, h.sharesWithFindings, h.findings, ...h.sev, h.reviewed, h.flagged, date(h.newest)]);
-      if (kind === "md") {
-        return ["| " + head.join(" | ") + " |", "|" + head.map(() => "---").join("|") + "|", ...rows.map(r => "| " + r.join(" | ") + " |")].join("\n");
-      }
-      const q = v => /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
-      return [head, ...rows].map(r => r.map(q).join(",")).join("\n");
+      return csv([head, ...rows]);
     }
 
     function wireHostsOverview() {
@@ -2245,64 +2418,98 @@ $Header = @'
       const table = document.getElementById("hosts-table");
       const search = document.getElementById("hosts-search");
       const match = document.getElementById("hosts-match");
-      const nf = n => n.toLocaleString();
+      const nf = n => facetNumberFormat.format(n); // ~30x faster than toLocaleString() per call (thousands per render)
       const date = t => t ? new Date(t).toISOString().slice(0, 10) : "";
       const SEV = ["black", "red", "yellow", "green"];
       const COLS = [["host", "Host"], ["shares", "Shares"], ["findings", "Findings"], ["black", "Black"], ["red", "Red"],
-                    ["yellow", "Yellow"], ["green", "Green"], ["reviewed", "Reviewed"], ["flagged", "Flagged"], ["newest", "Newest file"], ["", ""]];
-      let sortKey = "risk", sortAsc = false, listed = [];
+                    ["yellow", "Yellow"], ["green", "Green"], ["reviewed", "Reviewed"], ["flagged", "Flagged"], ["newest", "Newest file"], ["", "Actions"]];
+      const HOSTS_LIST_MAX = 500; // rendered host rows; the copy buttons still cover every listed host
+      let sortKey = "risk", sortAsc = false;
+      let stats = null;  // hosts with counts: recounted on open and when "Match current filters" changes
+      let sorted = null; // stats in the current sort order: re-sorted when the counts or the sort change
+      let listed = [];   // sorted hosts that match the search (what the copy buttons export)
+      let typingTimer = null; // search renders once typing pauses
       const expanded = new Set();
 
-      const sortValue = (h, key) => ({
-        host: h.label.toLowerCase(), shares: h.shareCount, findings: h.findings, black: h.sev[0], red: h.sev[1],
-        yellow: h.sev[2], green: h.sev[3], reviewed: h.reviewed, flagged: h.flagged, newest: h.newest
-      })[key];
+      // Sort value per column (Host sorts by the lower-case name)
+      const SORT_VALUE = {
+        host: h => h.key, shares: h => h.shareCount, findings: h => h.findings, black: h => h.sev[0], red: h => h.sev[1],
+        yellow: h => h.sev[2], green: h => h.sev[3], reviewed: h => h.reviewed, flagged: h => h.flagged, newest: h => h.newest
+      };
       function sortHosts(list) {
         if (sortKey === "risk") return list.sort(byRisk);
-        const dir = sortAsc ? 1 : -1;
+        const value = SORT_VALUE[sortKey], dir = sortAsc ? 1 : -1;
         return list.sort((a, b) => {
-          const va = sortValue(a, sortKey), vb = sortValue(b, sortKey);
-          return ((va < vb ? -1 : va > vb ? 1 : 0) * dir) || a.label.localeCompare(b.label);
+          const va = value(a), vb = value(b);
+          return ((va < vb ? -1 : va > vb ? 1 : 0) * dir) || byKey(a, b);
         });
       }
       const sevCells = sev => sev.map((n, s) => `<td class="h-num ji-s-${SEV[s]}${n ? "" : " h-0"}">${nf(n)}</td>`).join("");
       const sharePart = label => { const p = String(label).split("\\"); return p.length > 3 ? p.slice(3).join("\\") : label; };
 
-      function render() {
-        const all = computeHostStats(match.checked);
-        const q = search.value.trim().toLowerCase();
-        listed = sortHosts(all.filter(h => !q || h.key.includes(q) || Array.from(h.shares.keys()).some(k => k.includes(q))));
-        const findings = all.reduce((t, h) => t + h.findings, 0), shareTotal = all.reduce((t, h) => t + h.shareCount, 0);
+      // Count the findings again (marks and filters may have changed while the window was closed).
+      // keepOrder: keep the rows where they are (after Hide / Unhide, so the row does not jump away).
+      function recount(keepOrder = false) {
+        stats = computeHostStats(match.checked);
+        if (!keepOrder) sorted = null;
+        let findings = 0, shareTotal = 0;
+        for (const h of stats) { findings += h.findings; shareTotal += h.shareCount; }
         document.getElementById("hosts-summary").textContent =
-          `${nf(all.length)} hosts \u00B7 ${nf(shareTotal)} shares \u00B7 ${nf(findings)} findings${match.checked ? " matching the filters" : ""}`;
+          `${nf(stats.length)} hosts \u00B7 ${nf(shareTotal)} shares \u00B7 ${nf(findings)} findings${match.checked ? " matching the filters" : ""}`;
+        render();
+      }
+
+      // Search, sort and expand only re-filter the counted hosts (and re-sort after a sort change)
+      function render() {
+        clearTimeout(typingTimer);
+        typingTimer = null;
+        if (!sorted) {
+          sorted = sortHosts(stats.slice());
+          for (const h of sorted) h.shares.sort(byRisk); // expanded rows and the shares CSV
+        }
+        const q = search.value.trim().toLowerCase();
+        listed = q ? sorted.filter(h => h.search.includes(q)) : sorted;
 
         const arrow = key => key === sortKey ? (sortAsc ? "\u25B2" : "\u25BC") : (sortKey === "risk" && (key === "black" || key === "red") ? "\u25BC" : "");
         table.tHead.innerHTML = "<tr>" + COLS.map(([key, label]) => key
           ? `<th data-key="${key}" class="${key === "host" ? "" : "h-num"}">${label}<span class="h-arrow">${arrow(key)}</span></th>`
-          : "<th></th>").join("") + "</tr>";
+          : `<th class="h-act-head">${label}</th>`).join("") + "</tr>"; // Actions: not sortable
 
         const rows = [];
-        for (const h of listed) {
+        for (const h of listed.slice(0, HOSTS_LIST_MAX)) {
           const open = expanded.has(h.key);
-          rows.push(`<tr class="h-row${h.findings ? "" : " h-zero"}">
-            <td class="h-name"><button type="button" class="h-caret" data-toggle="${escapeHtml(h.key)}" aria-expanded="${open}" title="${open ? "Hide" : "Show"} shares">${open ? "\u25BE" : "\u25B8"}</button><span data-toggle="${escapeHtml(h.key)}">${escapeHtml(h.label)}</span></td>
+          // Hidden = the Share filter hides it (only shares with findings have a filter entry)
+          let hiddenShares = 0;
+          for (const id of h.shareIds) if (!shareEnabled[id]) hiddenShares++;
+          const hidden = hiddenShares > 0 && hiddenShares === h.shareIds.length;
+          const tag = hidden ? ` <span class="h-tag" title="Hidden in the table (Share filter)">hidden</span>`
+            : hiddenShares ? ` <span class="h-tag" title="${hiddenShares} of ${h.shareIds.length} shares with findings are hidden in the table (Share filter)">partly hidden</span>` : "";
+          const hostAttr = `data-host="${escapeHtml(h.key)}"`;
+          rows.push(`<tr class="h-row${h.findings ? "" : " h-zero"}${hidden ? " h-hidden" : ""}">
+            <td class="h-name"><button type="button" class="h-caret" data-toggle="${escapeHtml(h.key)}" aria-expanded="${open}" title="${open ? "Hide" : "Show"} shares">${open ? "\u25BE" : "\u25B8"}</button><span data-toggle="${escapeHtml(h.key)}">${escapeHtml(h.label)}</span>${tag}</td>
             <td class="h-num">${nf(h.shareCount)} <span class="h-dim">\u00B7 ${nf(h.sharesWithFindings)} with findings</span></td>
             <td class="h-num"><b>${nf(h.findings)}</b></td>${sevCells(h.sev)}
             <td class="h-num">${nf(h.reviewed)}</td><td class="h-num">${nf(h.flagged)}</td>
             <td class="h-num h-dim">${date(h.newest)}</td>
-            <td class="h-act">${h.findings ? `<button type="button" class="h-only" data-host="${escapeHtml(h.key)}" title="Show only this host's shares in the table">Show only</button>` : ""}</td>
+            <td class="h-act">${h.findings ? `<button type="button" class="h-only" ${hostAttr} title="Show only this host's shares in the table">Show only</button>` : ""}${h.shareIds.length
+              ? `<button type="button" class="h-hide" ${hostAttr}${hidden ? ` data-unhide="1" title="Show this host's findings in the table again">Unhide` : ` title="Hide this host's findings in the table">Hide`}</button>` : ""}</td>
           </tr>`);
           if (!open) continue;
-          for (const s of Array.from(h.shares.values()).sort(byRisk)) {
-            rows.push(`<tr class="h-share${s.findings ? "" : " h-zero"}">
-              <td class="h-name h-sub"><span class="h-mono">${escapeHtml(sharePart(s.label))}</span>${s.comment ? ` <span class="hosts-comment">(${escapeHtml(s.comment)})</span>` : ""}</td>
+          for (const s of h.shares) {
+            const sHidden = s.id >= 0 && !shareEnabled[s.id];
+            rows.push(`<tr class="h-share${s.findings ? "" : " h-zero"}${sHidden ? " h-hidden" : ""}">
+              <td class="h-name h-sub"><span class="h-mono">${escapeHtml(sharePart(s.label))}</span>${s.comment ? ` <span class="hosts-comment">(${escapeHtml(s.comment)})</span>` : ""}${sHidden ? ` <span class="h-tag" title="Hidden in the table (Share filter)">hidden</span>` : ""}</td>
               <td class="h-num h-dim">${s.listed ? "" : "not in share list"}</td>
               <td class="h-num"><b>${nf(s.findings)}</b></td>${sevCells(s.sev)}
               <td class="h-num">${nf(s.reviewed)}</td><td class="h-num">${nf(s.flagged)}</td>
               <td class="h-num h-dim">${date(s.newest)}</td>
-              <td class="h-act">${s.findings && s.id >= 0 ? `<button type="button" class="h-only" data-share-id="${s.id}" title="Show only this share in the table">Show only</button>` : ""}</td>
+              <td class="h-act">${s.findings && s.id >= 0 ? `<button type="button" class="h-only" data-share-id="${s.id}" title="Show only this share in the table">Show only</button>` : ""}${s.id >= 0
+                ? `<button type="button" class="h-hide" data-share-id="${s.id}"${sHidden ? ` data-unhide="1" title="Show this share's findings in the table again">Unhide` : ` title="Hide this share's findings in the table">Hide`}</button>` : ""}</td>
             </tr>`);
           }
+        }
+        if (listed.length > HOSTS_LIST_MAX) {
+          rows.push(`<tr><td colspan="${COLS.length}" class="h-more h-dim">&#8230; and ${nf(listed.length - HOSTS_LIST_MAX)} more hosts (type to narrow the list; the copy buttons include them)</td></tr>`);
         }
         table.tBodies[0].innerHTML = rows.join("");
       }
@@ -2311,7 +2518,7 @@ $Header = @'
       function open() {
         modal.classList.add("open");
         modal.setAttribute("aria-hidden", "false");
-        render();
+        recount();
         search.focus();
       }
       function close() {
@@ -2319,7 +2526,8 @@ $Header = @'
         modal.setAttribute("aria-hidden", "true");
       }
       function copy(btn, kind) {
-        copyToClipboard(hostsTableText(listed, kind));
+        if (typingTimer) render(); // copy what the search box says, even right after typing
+        copyToClipboard(hostsTableText(listed, kind, search.value.trim().toLowerCase()));
         const old = btn.textContent;
         btn.textContent = "Copied";
         setTimeout(() => { btn.textContent = old; }, 1200);
@@ -2329,16 +2537,20 @@ $Header = @'
       document.getElementById("hosts-close").addEventListener("click", close);
       modal.addEventListener("click", e => { if (e.target === modal) close(); });
       document.addEventListener("keydown", e => { if (e.key === "Escape" && isOpen()) close(); });
-      search.addEventListener("input", render);
-      match.addEventListener("change", render);
-      document.getElementById("hosts-copy-md").addEventListener("click", e => copy(e.currentTarget, "md"));
+      search.addEventListener("input", () => {
+        clearTimeout(typingTimer);
+        typingTimer = setTimeout(render, 150);
+      });
+      match.addEventListener("change", () => recount());
       document.getElementById("hosts-copy-csv").addEventListener("click", e => copy(e.currentTarget, "csv"));
+      document.getElementById("hosts-copy-shares").addEventListener("click", e => copy(e.currentTarget, "shares"));
 
       table.addEventListener("click", e => {
         const th = e.target.closest("th[data-key]");
         if (th) {
           const key = th.dataset.key;
           if (sortKey === key) sortAsc = !sortAsc; else { sortKey = key; sortAsc = key === "host"; }
+          sorted = null;
           render();
           return;
         }
@@ -2349,13 +2561,46 @@ $Header = @'
           render();
           return;
         }
-        const only = e.target.closest(".h-only");
-        if (only && filterControls) {
-          const ids = only.dataset.host
-            ? (listed.find(h => h.key === only.dataset.host) || { shareIds: [] }).shareIds
-            : [Number(only.dataset.shareId)];
-          filterControls.showOnlyShares(ids);
-          close();
+        const btn = e.target.closest(".h-only, .h-hide");
+        if (btn && filterControls) {
+          const ids = btn.dataset.host
+            ? (listed.find(h => h.key === btn.dataset.host) || { shareIds: [] }).shareIds
+            : [Number(btn.dataset.shareId)];
+          if (btn.classList.contains("h-only")) {
+            filterControls.showOnlyShares(ids);
+            close();
+            return;
+          }
+          // Hide / Unhide: the window stays open (hide several noisy hosts in a row)
+          filterControls.setSharesShown(ids, btn.dataset.unhide === "1");
+          if (match.checked) recount(true); else render();
+          // The row was re-rendered: keep the keyboard focus on its Hide / Unhide button
+          const sel = btn.dataset.host ? `.h-hide[data-host="${CSS.escape(btn.dataset.host)}"]` : `.h-hide[data-share-id="${btn.dataset.shareId}"]`;
+          table.querySelector(sel)?.focus();
+        }
+      });
+    }
+
+    // ----------------------------
+    // Help window: "?" button or the ? key (not while typing in a field)
+    // ----------------------------
+    function wireHelp() {
+      const modal = document.getElementById("help-modal");
+      const openBtn = document.getElementById("show-help");
+      if (!modal || !openBtn) return;
+      const isOpen = () => modal.classList.contains("open");
+      const open = () => { modal.classList.add("open"); modal.setAttribute("aria-hidden", "false"); };
+      const close = () => { modal.classList.remove("open"); modal.setAttribute("aria-hidden", "true"); };
+      const typing = el => !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.type !== "checkbox");
+
+      openBtn.addEventListener("click", open);
+      document.getElementById("help-close").addEventListener("click", close);
+      modal.addEventListener("click", e => { if (e.target === modal) close(); });
+      document.addEventListener("keydown", e => {
+        if (e.key === "Escape" && isOpen()) { close(); return; }
+        if (e.key === "?" && !e.ctrlKey && !e.altKey && !e.metaKey && !typing(document.activeElement)) {
+          e.preventDefault();
+          open();
         }
       });
     }
@@ -2823,6 +3068,7 @@ $Header = @'
     wireBulkBar();
     wireToolbar();
     wireHostsOverview();
+    wireHelp();
     applyAll();
   });
 </script>
@@ -2833,6 +3079,11 @@ $Header = @'
 
 $css = @"
 <style>
+  .progress-feedback { margin: 8px 0; padding: 8px 12px; border: 1px solid currentColor; border-radius: 4px; font-size: 13px; }
+  .progress-feedback[hidden] { display: none; }
+  #progress-feedback[data-state="error"], #browser-save-warning { color: #db9c32; }
+  html[data-theme="light"] #progress-feedback[data-state="error"],
+  html[data-theme="light"] #browser-save-warning { color: #8a4b00; }
   /* Theme hint for native controls */
   :root { 
     color-scheme: dark;
@@ -2999,21 +3250,7 @@ $css = @"
     justify-content: flex-end;
   }
 
-  .hdr-link {
-    font-size: 12px;
-    color: inherit;
-    opacity: 0.85;
-    text-decoration: none;
-    padding: 8px 10px;
-    border: 1px solid #444;
-    border-radius: 8px;
-    background: rgba(255, 255, 255, 0.03);
-  }
-
-  .hdr-link:hover {
-    opacity: 1;
-    text-decoration: underline;
-  }
+  #show-help { min-width: 36px; font-weight: 700; }
 
   /* Severity mini-colors in header */
   .hdr-sub .sev.black { color: #fff; }
@@ -3789,11 +4026,36 @@ $css = @"
   html[data-theme="light"] .ji-s-yellow { color: #b58f00; }
   html[data-theme="light"] .ji-s-green  { color: #1e8e4e; }
 
+  /* Help window: shortcut list (key caps left, action right), mouse tips, about */
+  .modal.help-modal { width: min(640px, 95vw); }
+  .help-keys { display: grid; grid-template-columns: minmax(170px, max-content) minmax(0, 1fr); gap: 7px 16px; margin: 0; font-size: 13px; }
+  .help-keys dt { white-space: nowrap; color: var(--ji-dim); }
+  .help-keys dd { margin: 0; }
+  .help-note { margin-left: 6px; font-weight: 400; letter-spacing: 0; text-transform: none; }
+  .help-modal kbd {
+    display: inline-block;
+    min-width: 1.4em;
+    padding: 1px 6px;
+    border: 1px solid var(--fb-line);
+    border-bottom-width: 2px;
+    border-radius: 3px;
+    background: var(--fb-surface);
+    color: var(--fb-text, inherit);
+    font: 12px/1.4 Consolas, "Cascadia Mono", Menlo, monospace;
+    text-align: center;
+  }
+  .help-about { margin: 0 0 6px; font-size: 13px; }
+  .help-keys + .help-about { margin-top: 10px; }
+  .help-about a { color: rgb(106, 145, 230); }
+
   /* Hosts overview: sortable host table; hosts expand to their shares */
-  .modal.hosts-modal { width: min(1180px, 96vw); max-height: 88vh; border-radius: 6px; }
+  /* Only the table scrolls (.hosts-scroll): the title row and the tools stay in place, so the
+     table cannot scroll over them */
+  .modal.hosts-modal { display: flex; flex-direction: column; width: min(1180px, 96vw); max-height: 88vh; overflow: hidden; border-radius: 6px; }
   .hosts-modal .modal-header { padding: 10px 14px; gap: 14px; }
   .hosts-modal .modal-title { font-size: 15px; }
-  .hosts-modal .modal-body { padding: 10px 14px 14px; }
+  .hosts-modal .modal-body { display: flex; flex-direction: column; min-height: 0; padding: 10px 14px 14px; }
+  .hosts-scroll { min-height: 0; overflow: auto; }
   .hosts-modal .modal-close { margin: 0; padding: 6px 12px; border-radius: 4px; }
   .hosts-modal button:hover,
   .hosts-modal button:active { transform: none; }
@@ -3827,7 +4089,7 @@ $css = @"
   .hosts-table { width: 100%; border-collapse: collapse; font-size: 13px; }
   .hosts-table th {
     position: sticky;
-    top: -10px; /* the modal body's top padding */
+    top: 0; /* top of .hosts-scroll */
     z-index: 1;
     padding: 6px 8px;
     font-size: 12px;
@@ -3836,6 +4098,7 @@ $css = @"
   }
   .hosts-table td { padding: 5px 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .hosts-table .h-num { text-align: right; }
+  .hosts-table th.h-act-head { text-align: right; cursor: default; } /* above Show only / Hide */
   .hosts-table .h-arrow { margin-left: 3px; font-size: 10px; color: var(--fb-accent); }
   html[data-theme="light"] .hosts-table .h-arrow { color: #fff; }
   .hosts-table td.h-name { white-space: normal; overflow-wrap: anywhere; }
@@ -3848,9 +4111,12 @@ $css = @"
   .h-zero { opacity: 0.55; }
   .h-mono { font-family: Consolas, "Cascadia Mono", Menlo, monospace; font-size: 12.5px; }
   .hosts-comment { font-size: 11px; color: var(--fb-dim); } /* share comment, e.g. "(Remote Admin)" */
+  .hosts-table td.h-more { padding: 8px; text-align: center; white-space: normal; } /* "... and N more hosts" */
   .hosts-table .h-caret { width: 20px; margin: 0 6px 0 0; padding: 0; border: none; background: none; color: var(--fb-dim); font-size: 12px; }
   .hosts-table .h-caret:hover { background: none; color: inherit; }
-  .hosts-table .h-only {
+  .hosts-table td.h-act { text-align: right; } /* Hide stays in place when there is no Show only */
+  .hosts-table .h-only,
+  .hosts-table .h-hide {
     margin: 0;
     padding: 2px 8px;
     border: 1px solid var(--fb-line);
@@ -3859,7 +4125,21 @@ $css = @"
     color: var(--fb-accent);
     font-size: 11px;
   }
-  .hosts-table .h-only:hover { background: var(--fb-surface-hover); }
+  .hosts-table .h-hide { margin-left: 4px; min-width: 56px; color: inherit; } /* same width as Unhide */
+  .hosts-table .h-only:hover,
+  .hosts-table .h-hide:hover { background: var(--fb-surface-hover); }
+  /* Rows hidden in the table by the Share filter (Hide) */
+  .hosts-table tr.h-hidden td.h-name > span[data-toggle],
+  .hosts-table tr.h-hidden .h-mono { text-decoration: line-through; color: var(--fb-dim); }
+  .hosts-table .h-tag {
+    margin-left: 6px;
+    padding: 0 5px;
+    border: 1px solid var(--fb-line);
+    border-radius: 3px;
+    color: var(--fb-dim);
+    font-size: 10.5px;
+    white-space: nowrap;
+  }
 
   /* Search highlights */
   mark.hit {
@@ -3914,10 +4194,6 @@ $css = @"
 
   html[data-theme="light"] #filter-menu { border: 1px solid #ccc; }
 
-  html[data-theme="light"] .hdr-link {
-    border: 1px solid #ccc;
-    background: #fff;
-  }
 
   html[data-theme="light"] .hdr-sub .sev.black {
     color: #111;
@@ -3972,16 +4248,18 @@ $titleAndTable = @"
   </div>
 
   <div class="hdr-right">
-    <a class="hdr-link" href="https://github.com/zh54321/snaffler_parser" target="_blank" rel="noopener">
-      Repo &#8599;
-    </a>
     <button id="show-hosts" type="button" title="Hosts with their shares, findings and review progress">Hosts</button>
     <button id="show-input-info" type="button">Job Info</button>
-    <button id="save-html" type="button">Save HTML</button>
+    <button id="export-progress" type="button" title="Download flags and reviewed marks for every finding in this report, including hidden rows">Export progress</button>
+    <button id="import-progress" type="button" title="Restore marks from a progress file for this Snaffler input; replaces marks for covered findings">Import progress</button>
+    <input id="progress-file" type="file" accept=".json,application/json" aria-label="Progress JSON file" hidden>
     <button id="theme-toggle" type="button" title="Toggle theme">Light mode</button>
+    <button id="show-help" type="button" title="Keyboard shortcuts and about (?)" aria-label="Help">?</button>
   </div>
 </div>
 
+<div id="progress-feedback" class="progress-feedback" role="status" aria-live="polite" hidden></div>
+<div id="browser-save-warning" class="progress-feedback" role="status" aria-live="polite" hidden></div>
 
 <div id="filter-menu"></div>
 
@@ -4185,16 +4463,53 @@ $hostsModal = @'
       <div class="hosts-tools">
         <input id="hosts-search" type="text" placeholder="Filter hosts or shares&#8230; (e.g. fs01)" autocomplete="off" spellcheck="false">
         <span class="hosts-grow"></span>
-        <button id="hosts-copy-md" type="button" title="Copy the hosts listed below as a Markdown table">Copy as Markdown</button>
         <button id="hosts-copy-csv" type="button" title="Copy the hosts listed below as CSV">Copy as CSV</button>
+        <button id="hosts-copy-shares" type="button" title="Copy one row per share (with its host) of the hosts listed below as CSV">Copy shares as CSV</button>
       </div>
-      <table class="hosts-table" id="hosts-table"><thead></thead><tbody></tbody></table>
+      <div class="hosts-scroll"><table class="hosts-table" id="hosts-table"><thead></thead><tbody></tbody></table></div>
     </div>
   </div>
 </div>
 '@
 
-$body = "$inputInfo $hostsModal $titleAndTable $dataBlob $shareBlob"
+# Help ("?" button or the ? key): shortcuts, mouse tips, about
+$helpModal = @'
+<div id="help-modal" class="modal-overlay" aria-hidden="true">
+  <div class="modal ji-modal help-modal" role="dialog" aria-labelledby="help-title">
+    <div class="modal-header">
+      <div class="modal-title" id="help-title">Help</div>
+      <button id="help-close" class="modal-close" type="button">Close</button>
+    </div>
+    <div class="modal-body">
+      <section class="ji-sec">
+        <h3>Review rows <span class="help-note">click a &#9733; or &#10003; box in a row first</span></h3>
+        <dl class="help-keys">
+          <dt><kbd>&#8593;</kbd> <kbd>&#8595;</kbd> or <kbd>W</kbd> <kbd>S</kbd></dt><dd>Move to the row above / below</dd>
+          <dt><kbd>&#8592;</kbd> <kbd>&#8594;</kbd> or <kbd>A</kbd> <kbd>D</kbd></dt><dd>Switch between &#9733; (flag) and &#10003; (reviewed)</dd>
+          <dt><kbd>Space</kbd></dt><dd>Tick or untick the focused box</dd>
+          <dt><kbd>1</kbd> / <kbd>2</kbd></dt><dd>Toggle &#9733; / &#10003; of the focused row</dd>
+        </dl>
+        <p class="help-about ji-sub">Review marks are saved automatically in this browser. <em>Export progress</em> downloads a JSON backup for every finding in this report, including hidden rows. <em>Import progress</em> restores the saved states, including cleared boxes, for covered findings; other findings keep their marks. Progress transfers between full, split and re-sorted reports of the exact same Snaffler input (matching SHA256).</p>
+      </section>
+      <section class="ji-sec">
+        <h3>Mouse</h3>
+        <dl class="help-keys">
+          <dt><kbd>Ctrl</kbd> / <kbd>Alt</kbd> + click</dt><dd>In the filters: show only that severity, year, extension or share</dd>
+          <dt>Column header</dt><dd>Sort by that column; click again to reverse (<em>Reset sort</em> in the toolbar goes back)</dd>
+          <dt>Filter tag</dt><dd>Click a tag below the filter bar to remove that filter</dd>
+          <dt>Reviewed / Flagged</dt><dd>The counters in the header hide reviewed rows / show only flagged rows</dd>
+        </dl>
+      </section>
+      <section class="ji-sec">
+        <h3>About</h3>
+        <p class="help-about">SnafflerParser Repo: <a href="https://github.com/zh54321/snaffler_parser" target="_blank" rel="noopener">github.com/zh54321/snaffler_parser &#8599;</a></p>
+      </section>
+    </div>
+  </div>
+</div>
+'@
+
+$body = "$inputInfo $hostsModal $helpModal $titleAndTable $dataBlob $shareBlob"
 
 $htmlOutput = ConvertTo-Html -Head $css,$Header -Body $body
 
