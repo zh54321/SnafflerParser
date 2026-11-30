@@ -2385,30 +2385,77 @@ $Header = @'
     // Default order: most Black, then most Red, then most findings
     const byRisk = (a, b) => (b.sev[0] - a.sev[0]) || (b.sev[1] - a.sev[1]) || (b.findings - a.findings) || byKey(a, b);
 
-    // CSV of the listed hosts. kind "csv": one row per host; "shares": one row per share of those
-    // hosts (with a search that matches share names only, just those shares), in risk order
-    function hostsTableText(list, kind, query = "") {
+    // ---- Hosts overview export (Export menu: Copy / Download) ----
+    // Content of the listed hosts (current sort order; shares in risk order), as a table:
+    //   hosts        host names                    shares       UNC paths
+    //   hostCounts   one row per host with counts  shareCounts  one row per share with its host
+    // With a search that matches share names only, the share contents include just those shares.
+    // onlyWithFindings ("Respect the table's filters", counts from the matching findings): leave
+    // out hosts and shares without findings.
+    // JSON uses `keys`; shareCounts also has `nested` (each host with its counts and its shares).
+    function buildHostsExport(list, content, query = "", onlyWithFindings = false) {
+      if (onlyWithFindings) list = list.filter(h => h.findings > 0);
       const date = t => t ? new Date(t).toISOString().slice(0, 10) : "";
-      const csv = table => {
-        const q = v => /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
-        return table.map(r => r.map(q).join(",")).join("\n");
-      };
-      if (kind === "shares") {
-        const head = ["Host", "Share", "UNC", "Comment", "Findings", "Black", "Red", "Yellow", "Green", "Reviewed", "Flagged", "Newest file"];
+      const COUNT_HEAD = ["Findings", "Black", "Red", "Yellow", "Green", "Reviewed", "Flagged", "Newest file"];
+      const COUNT_KEYS = ["findings", "black", "red", "yellow", "green", "reviewed", "flagged", "newestFile"];
+      const counts = o => [o.findings, ...o.sev, o.reviewed, o.flagged, date(o.newest)];
+      const sharesOf = h => (!query || h.key.includes(query) ? h.shares : h.shares.filter(s => s.key.includes(query)))
+        .filter(s => !onlyWithFindings || s.findings > 0);
+      const shareName = s => String(s.label).split("\\").slice(3).join("\\") || s.label;
+      const hostHead = ["Host", "Shares", "Shares with findings", ...COUNT_HEAD];
+      const hostKeys = ["host", "shareCount", "sharesWithFindings", ...COUNT_KEYS];
+      const hostRow = h => [h.label, h.shareCount, h.sharesWithFindings, ...counts(h)];
+
+      if (content === "hosts") return { head: ["Host"], keys: ["host"], rows: list.map(h => [h.label]), plain: true };
+      if (content === "shares") {
         const rows = [];
-        for (const h of list) {
-          const wholeHost = !query || h.key.includes(query);
-          for (const s of h.shares) {
-            if (!wholeHost && !s.key.includes(query)) continue;
-            const name = String(s.label).split("\\").slice(3).join("\\") || s.label;
-            rows.push([h.label, name, s.label, s.comment, s.findings, ...s.sev, s.reviewed, s.flagged, date(s.newest)]);
-          }
-        }
-        return csv([head, ...rows]);
+        for (const h of list) for (const s of sharesOf(h)) rows.push([s.label]);
+        return { head: ["UNC"], keys: ["unc"], rows, plain: true };
       }
-      const head = ["Host", "Shares", "Shares with findings", "Findings", "Black", "Red", "Yellow", "Green", "Reviewed", "Flagged", "Newest file"];
-      const rows = list.map(h => [h.label, h.shareCount, h.sharesWithFindings, h.findings, ...h.sev, h.reviewed, h.flagged, date(h.newest)]);
-      return csv([head, ...rows]);
+      if (content === "hostCounts") return { head: hostHead, keys: hostKeys, rows: list.map(hostRow) };
+
+      const head = ["Host", "Share", "UNC", "Comment", ...COUNT_HEAD];
+      const keys = ["host", "share", "unc", "comment", ...COUNT_KEYS];
+      const rows = [], nested = [];
+      for (const h of list) {
+        const shareRows = sharesOf(h).map(s => [h.label, shareName(s), s.label, s.comment, ...counts(s)]);
+        if (!shareRows.length) continue; // only with findings: the matching shares have none
+        rows.push(...shareRows);
+        nested.push({ ...hostsExportObject(hostKeys, hostRow(h)), shares: shareRows.map(r => hostsExportObject(keys.slice(1), r.slice(1))) });
+      }
+      return { head, keys, rows, nested };
+    }
+    // Row -> object for JSON (no newest file -> null)
+    function hostsExportObject(keys, row) {
+      const o = {};
+      keys.forEach((k, i) => { o[k] = k === "newestFile" && row[i] === "" ? null : row[i]; });
+      return o;
+    }
+
+    const HOSTS_EXPORT_FORMATS = {
+      csv:  { ext: "csv",  type: "text/csv;charset=utf-8" },
+      tsv:  { ext: "tsv",  type: "text/tab-separated-values;charset=utf-8" },
+      json: { ext: "json", type: "application/json;charset=utf-8" },
+      txt:  { ext: "txt",  type: "text/plain;charset=utf-8" }
+    };
+    function formatHostsExport(x, format) {
+      if (format === "json") {
+        const value = x.plain ? x.rows.map(r => r[0]) : x.nested || x.rows.map(r => hostsExportObject(x.keys, r));
+        return JSON.stringify(value, null, 2);
+      }
+      const oneLine = v => String(v).replace(/[\t\r\n]+/g, " ");
+      if (format === "tsv") return [x.head, ...x.rows].map(r => r.map(oneLine).join("\t")).join("\n");
+      if (format === "txt") {
+        if (x.plain) return x.rows.map(r => oneLine(r[0])).join("\n");
+        // Aligned columns (numbers right-aligned, with digit grouping) for notes and reports
+        const numeric = x.head.map((_, c) => x.rows.length > 0 && typeof x.rows[0][c] === "number");
+        const table = [x.head, ...x.rows.map(r => r.map(v => typeof v === "number" ? facetNumberFormat.format(v) : oneLine(v)))];
+        const width = x.head.map((_, c) => Math.max(...table.map(r => r[c].length)));
+        const line = r => r.map((v, c) => numeric[c] ? v.padStart(width[c]) : v.padEnd(width[c])).join("  ").trimEnd();
+        return [line(table[0]), width.map(w => "-".repeat(w)).join("  "), ...table.slice(1).map(line)].join("\n");
+      }
+      const cell = v => /[",\r\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+      return [x.head, ...x.rows].map(r => r.map(cell).join(",")).join("\n");
     }
 
     function wireHostsOverview() {
@@ -2423,13 +2470,25 @@ $Header = @'
       const SEV = ["black", "red", "yellow", "green"];
       const COLS = [["host", "Host"], ["shares", "Shares"], ["findings", "Findings"], ["black", "Black"], ["red", "Red"],
                     ["yellow", "Yellow"], ["green", "Green"], ["reviewed", "Reviewed"], ["flagged", "Flagged"], ["newest", "Newest file"], ["", "Actions"]];
-      const HOSTS_LIST_MAX = 500; // rendered host rows; the copy buttons still cover every listed host
+      // Render limits (layout cost grows with the rows): at most 500 hosts, and no new host once
+      // 1,000 rows (hosts + expanded shares) are rendered. Export still covers every listed host.
+      const HOSTS_LIST_MAX = 500, ROWS_MAX = 1000;
       let sortKey = "risk", sortAsc = false;
       let stats = null;  // hosts with counts: recounted on open and when "Match current filters" changes
       let sorted = null; // stats in the current sort order: re-sorted when the counts or the sort change
-      let listed = [];   // sorted hosts that match the search (what the copy buttons export)
+      let listed = [];   // sorted hosts that match the search (what Export exports)
       let typingTimer = null; // search renders once typing pauses
-      const expanded = new Set();
+      const expanded = new Set(); // keys of the hosts whose shares are shown
+      // Expand all / Collapse all: applies to the listed hosts (the search narrows it); the label
+      // says "Collapse all" once every rendered host is expanded
+      const expandBtn = document.getElementById("hosts-expand");
+      const allExpanded = hosts => hosts.length > 0 && hosts.every(h => expanded.has(h.key));
+      expandBtn.addEventListener("click", () => {
+        if (typingTimer) render(); // act on what the search box says
+        const collapse = allExpanded(listed.slice(0, HOSTS_LIST_MAX));
+        for (const h of listed) { if (collapse) expanded.delete(h.key); else expanded.add(h.key); }
+        render();
+      });
 
       // Sort value per column (Host sorts by the lower-case name)
       const SORT_VALUE = {
@@ -2476,7 +2535,13 @@ $Header = @'
           : `<th class="h-act-head">${label}</th>`).join("") + "</tr>"; // Actions: not sortable
 
         const rows = [];
-        for (const h of listed.slice(0, HOSTS_LIST_MAX)) {
+        const shown = listed.slice(0, HOSTS_LIST_MAX);
+        expandBtn.textContent = allExpanded(shown) ? "Collapse all" : "Expand all";
+        expandBtn.disabled = shown.length === 0;
+        let rendered = 0; // hosts rendered (a host always comes with all of its expanded shares)
+        for (const h of shown) {
+          if (rows.length >= ROWS_MAX) break;
+          rendered++;
           const open = expanded.has(h.key);
           // Hidden = the Share filter hides it (only shares with findings have a filter entry)
           let hiddenShares = 0;
@@ -2508,8 +2573,8 @@ $Header = @'
             </tr>`);
           }
         }
-        if (listed.length > HOSTS_LIST_MAX) {
-          rows.push(`<tr><td colspan="${COLS.length}" class="h-more h-dim">&#8230; and ${nf(listed.length - HOSTS_LIST_MAX)} more hosts (type to narrow the list; the copy buttons include them)</td></tr>`);
+        if (listed.length > rendered) {
+          rows.push(`<tr><td colspan="${COLS.length}" class="h-more h-dim">&#8230; and ${nf(listed.length - rendered)} more hosts (type to narrow the list; Export includes them)</td></tr>`);
         }
         table.tBodies[0].innerHTML = rows.join("");
       }
@@ -2522,28 +2587,135 @@ $Header = @'
         search.focus();
       }
       function close() {
+        closeExport();
         modal.classList.remove("open");
         modal.setAttribute("aria-hidden", "true");
       }
-      function copy(btn, kind) {
-        if (typingTimer) render(); // copy what the search box says, even right after typing
-        copyToClipboard(hostsTableText(listed, kind, search.value.trim().toLowerCase()));
-        const old = btn.textContent;
-        btn.textContent = "Copied";
-        setTimeout(() => { btn.textContent = old; }, 1200);
+      // ---- Export menu: what (content) x format, then Copy or Download. The last choice is
+      // remembered in this browser. Exports cover every listed host (not only the rendered rows).
+      const exportWrap = document.getElementById("hosts-export");
+      const exportBtn = document.getElementById("hosts-export-btn");
+      const exportPanel = document.getElementById("hosts-export-panel");
+      const exportInfo = document.getElementById("hosts-export-info");
+      const exportMatch = document.getElementById("hx-match");     // mirrors "Match current filters"
+      const exportFilters = document.getElementById("hx-filters"); // which filters the table has
+      const EXPORT_KEY = "snaffler_hosts_export";
+      const EXPORT_FILE = { hosts: "hosts", shares: "shares", hostCounts: "hosts_counts", shareCounts: "hosts_shares_counts" };
+      const picked = name => exportPanel.querySelector(`input[name="${name}"]:checked`).value;
+      try {
+        const saved = JSON.parse(localStorage.getItem(EXPORT_KEY) || "null");
+        for (const [name, value] of Object.entries(saved || {})) {
+          const input = exportPanel.querySelector(`input[name="${name}"][value="${CSS.escape(String(value))}"]`);
+          if (input) input.checked = true;
+        }
+      } catch {}
+
+      function exportNow() {
+        if (typingTimer) render(); // export what the search box says, even right after typing
+        const query = search.value.trim().toLowerCase();
+        const content = picked("hx-content"), format = picked("hx-format");
+        return { content, format, query, data: buildHostsExport(listed, content, query, match.checked) };
       }
+      // The table's filters in a few words (for "Respect the table's filters")
+      function describeTableFilters() {
+        const f = filterControls ? filterControls.summary() : null;
+        if (!f) return "";
+        const parts = [];
+        if (f.search) parts.push(`search "${f.search}"`);
+        if (f.severity.on < f.severity.total) parts.push(f.severity.names.join(" / ") || "no severity");
+        if (f.year.on < f.year.total) parts.push(`years ${f.year.on} of ${f.year.total}`);
+        if (f.extension.on < f.extension.total) parts.push(`extensions ${f.extension.on} of ${f.extension.total}`);
+        if (f.share.on < f.share.total) parts.push(`shares ${nf(f.share.on)} of ${nf(f.share.total)}`);
+        if (f.flagged) parts.push("flagged only");
+        if (f.hideDone) parts.push("reviewed hidden");
+        return parts.length
+          ? `Table filters: ${parts.join(", ")} (${nf(view.length)} of ${nf(rowCount)} findings)`
+          : "No filters are set in the table: leaves out hosts and shares without findings";
+      }
+      function updateExportInfo() {
+        const { content, query, data } = exportNow();
+        exportMatch.checked = match.checked;
+        exportFilters.textContent = describeTableFilters();
+        const what = content === "hosts" ? `${nf(data.rows.length)} host names`
+          : content === "shares" ? `${nf(data.rows.length)} share paths`
+          : content === "hostCounts" ? `${nf(data.rows.length)} hosts`
+          : `${nf(data.rows.length)} shares on ${nf(data.nested.length)} hosts`;
+        const scope = match.checked ? "with matching findings" : "incl. those without findings";
+        exportInfo.textContent = `${what} ${scope}${query ? `, for the search "${search.value.trim()}"` : ""}`;
+      }
+      function openExport() {
+        const r = exportBtn.getBoundingClientRect(); // fixed position: the window clips overflow
+        exportPanel.style.top = `${Math.round(r.bottom + 6)}px`;
+        exportPanel.style.right = `${Math.round(document.documentElement.clientWidth - r.right)}px`;
+        exportPanel.style.maxHeight = `${Math.max(160, Math.round(window.innerHeight - r.bottom - 18))}px`;
+        exportPanel.hidden = false;
+        exportBtn.setAttribute("aria-expanded", "true");
+        updateExportInfo();
+        exportPanel.querySelector('input[name="hx-content"]:checked').focus();
+      }
+      function closeExport(focusButton = false) {
+        if (exportPanel.hidden) return;
+        exportPanel.hidden = true;
+        exportBtn.setAttribute("aria-expanded", "false");
+        if (focusButton) exportBtn.focus();
+      }
+      function flash(btn, text) {
+        clearTimeout(btn._flash);
+        btn.textContent = text;
+        btn._flash = setTimeout(() => { btn.textContent = btn.dataset.label; }, 1200);
+      }
+      function runExport(action, btn) {
+        const { content, format, data } = exportNow();
+        const text = formatHostsExport(data, format);
+        if (action === "copy") { copyToClipboard(text); flash(btn, "Copied"); return; }
+        // Download: CSV gets a UTF-8 BOM so Excel reads non-ASCII names and comments correctly
+        const fmt = HOSTS_EXPORT_FORMATS[format];
+        const body = (format === "csv" ? String.fromCharCode(0xFEFF) : "") + text + "\n";
+        const base = getCurrentFileName().replace(/\.html?$/i, "") || "snaffler";
+        const url = URL.createObjectURL(new Blob([body], { type: fmt.type }));
+        const link = document.createElement("a");
+        try {
+          link.href = url;
+          link.download = `${base}_${EXPORT_FILE[content]}.${fmt.ext}`;
+          document.body.appendChild(link);
+          link.click();
+        } finally {
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 2000);
+        }
+        flash(btn, "Downloaded");
+      }
+
+      exportBtn.addEventListener("click", () => { if (exportPanel.hidden) openExport(); else closeExport(); });
+      // Same state as "Match current filters": the view recounts behind the menu (runs before the
+      // panel's change handler below, which then updates the info line)
+      exportMatch.addEventListener("change", () => {
+        match.checked = exportMatch.checked;
+        recount();
+      });
+      exportPanel.addEventListener("change", () => {
+        try { localStorage.setItem(EXPORT_KEY, JSON.stringify({ "hx-content": picked("hx-content"), "hx-format": picked("hx-format") })); } catch {}
+        updateExportInfo();
+      });
+      for (const btn of exportPanel.querySelectorAll("[data-export]")) {
+        btn.dataset.label = btn.textContent;
+        btn.addEventListener("click", () => runExport(btn.dataset.export, btn));
+      }
+      document.addEventListener("mousedown", e => { if (!exportPanel.hidden && !exportWrap.contains(e.target)) closeExport(); });
+      window.addEventListener("resize", () => closeExport());
 
       openBtn.addEventListener("click", open);
       document.getElementById("hosts-close").addEventListener("click", close);
       modal.addEventListener("click", e => { if (e.target === modal) close(); });
-      document.addEventListener("keydown", e => { if (e.key === "Escape" && isOpen()) close(); });
+      document.addEventListener("keydown", e => {
+        if (e.key !== "Escape" || !isOpen()) return;
+        if (!exportPanel.hidden) closeExport(true); else close(); // Escape closes the menu first
+      });
       search.addEventListener("input", () => {
         clearTimeout(typingTimer);
         typingTimer = setTimeout(render, 150);
       });
       match.addEventListener("change", () => recount());
-      document.getElementById("hosts-copy-csv").addEventListener("click", e => copy(e.currentTarget, "csv"));
-      document.getElementById("hosts-copy-shares").addEventListener("click", e => copy(e.currentTarget, "shares"));
 
       table.addEventListener("click", e => {
         const th = e.target.closest("th[data-key]");
@@ -4086,6 +4258,47 @@ $css = @"
   }
   .hosts-tools button:hover { background: var(--fb-surface-hover); }
 
+  /* Export menu (Hosts overview): content and format, then Copy / Download. Fixed position
+     (top/right/max-height set on open), because the Hosts window clips overflow. */
+  .hosts-export-panel { position: fixed; width: 460px; overflow: auto; }
+  .hx-group { min-width: 0; margin: 0 0 10px; padding: 0; border: 0; }
+  .hx-group legend {
+    margin-bottom: 6px;
+    padding: 0;
+    color: var(--fb-dim);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+  }
+  .hx-group > label {
+    display: grid;
+    grid-template-columns: auto 1fr; /* radio | name over hint */
+    column-gap: 8px;
+    padding: 4px 6px;
+    border-radius: 4px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .hx-group > label:hover { background: var(--fb-surface-hover); }
+  .hx-group > label input { grid-row: span 2; margin: 2px 0 0; accent-color: var(--fb-accent); }
+  .hx-group > label .fb-hint { grid-column: 2; }
+  .hx-group > label .hx-filters { margin-top: 3px; color: var(--fb-accent); } /* the table's active filters */
+  /* Format: segmented buttons (radios stay focusable: arrow keys switch) */
+  .hx-formats { display: inline-flex; border: 1px solid var(--fb-line); border-radius: 4px; overflow: hidden; }
+  .hx-formats label { position: relative; cursor: pointer; }
+  .hx-formats input { position: absolute; opacity: 0; pointer-events: none; }
+  .hx-formats span { display: block; padding: 5px 16px; font-size: 12px; font-weight: 600; }
+  .hx-formats label + label span { border-left: 1px solid var(--fb-line); }
+  .hx-formats label:hover span { background: var(--fb-surface-hover); }
+  .hx-formats input:checked + span { background: var(--fb-accent); color: #fff; }
+  .hx-formats input:focus-visible + span { outline: 2px solid var(--fb-accent); outline-offset: 2px; }
+  .hx-info { margin: 0 0 10px; }
+  .hx-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .hosts-tools .hx-actions button { min-width: 96px; padding: 6px 12px; }
+  .hosts-tools .hx-actions .hx-primary,
+  .hosts-tools .hx-actions .hx-primary:hover { border-color: var(--fb-accent); background: var(--fb-accent); color: #fff; }
+
   .hosts-table { width: 100%; border-collapse: collapse; font-size: 13px; }
   .hosts-table th {
     position: sticky;
@@ -4456,15 +4669,44 @@ $hostsModal = @'
     <div class="modal-header">
       <div class="modal-title" id="hosts-title">Hosts</div>
       <span class="hosts-summary" id="hosts-summary"></span>
-      <label class="hosts-match" title="Count only the findings that match the current filters and search"><input type="checkbox" id="hosts-match"> Match current filters</label>
+      <label class="hosts-match" title="Count only the findings that match the table's filters and search (Export then leaves out hosts and shares without matching findings)"><input type="checkbox" id="hosts-match"> Match current filters</label>
       <button id="hosts-close" class="modal-close" type="button">Close</button>
     </div>
     <div class="modal-body">
       <div class="hosts-tools">
         <input id="hosts-search" type="text" placeholder="Filter hosts or shares&#8230; (e.g. fs01)" autocomplete="off" spellcheck="false">
+        <button id="hosts-expand" type="button" title="Show or hide the shares of every listed host">Expand all</button>
         <span class="hosts-grow"></span>
-        <button id="hosts-copy-csv" type="button" title="Copy the hosts listed below as CSV">Copy as CSV</button>
-        <button id="hosts-copy-shares" type="button" title="Copy one row per share (with its host) of the hosts listed below as CSV">Copy shares as CSV</button>
+        <div class="hosts-export" id="hosts-export">
+          <button id="hosts-export-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="hosts-export-panel" title="Copy or download the hosts listed below (hosts, shares, counts; CSV, TSV, JSON, TXT)">Export <span class="fb-caret">&#9662;</span></button>
+          <div id="hosts-export-panel" class="fb-panel fb-right hosts-export-panel" role="dialog" aria-label="Export the listed hosts" hidden>
+            <fieldset class="hx-group">
+              <legend>Content</legend>
+              <label><input type="radio" name="hx-content" value="hosts"> <b>Hosts</b> <span class="fb-hint">Host names</span></label>
+              <label><input type="radio" name="hx-content" value="shares"> <b>Shares</b> <span class="fb-hint">UNC paths (\\host\share)</span></label>
+              <label><input type="radio" name="hx-content" value="hostCounts" checked> <b>Hosts + counts</b> <span class="fb-hint">One row per host: shares, findings per severity, reviewed / flagged, newest file</span></label>
+              <label><input type="radio" name="hx-content" value="shareCounts"> <b>Hosts + shares + counts</b> <span class="fb-hint">One row per share with its host (JSON: hosts with their shares nested)</span></label>
+            </fieldset>
+            <fieldset class="hx-group">
+              <legend>Filters</legend>
+              <label><input type="checkbox" id="hx-match"> <b>Respect the table's filters</b> <span class="fb-hint">Only hosts and shares with matching findings, counted from those (same as <i>Match current filters</i>)</span> <span class="fb-hint hx-filters" id="hx-filters"></span></label>
+            </fieldset>
+            <fieldset class="hx-group">
+              <legend>Format</legend>
+              <div class="hx-formats">
+                <label><input type="radio" name="hx-format" value="csv" checked><span>CSV</span></label>
+                <label><input type="radio" name="hx-format" value="tsv"><span>TSV</span></label>
+                <label><input type="radio" name="hx-format" value="json"><span>JSON</span></label>
+                <label><input type="radio" name="hx-format" value="txt"><span>TXT</span></label>
+              </div>
+            </fieldset>
+            <div class="hx-info fb-hint" id="hosts-export-info" aria-live="polite"></div>
+            <div class="hx-actions">
+              <button type="button" data-export="copy">Copy</button>
+              <button type="button" data-export="download" class="hx-primary">Download</button>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="hosts-scroll"><table class="hosts-table" id="hosts-table"><thead></thead><tbody></tbody></table></div>
     </div>
