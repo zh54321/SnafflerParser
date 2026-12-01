@@ -667,7 +667,7 @@ $Header = @'
     function warnBrowserSaving(error) {
       console.warn("Browser saving unavailable:", error);
       const warning = document.getElementById("browser-save-warning");
-      warning.textContent = "Browser saving is unavailable. Export progress to keep your changes.";
+      warning.textContent = "Browser saving is unavailable. Use Progress > Export progress to keep your changes.";
       warning.hidden = false;
     }
 
@@ -1591,8 +1591,25 @@ $Header = @'
     }
 
     // ----------------------------
-    // Export current view to CSV
+    // Export the table (toolbar Export menu): the rows matching the filters, in the table's order,
+    // with the visible columns, as CSV / TSV / JSON, or their UNC paths as TXT
     // ----------------------------
+    // Text file download (also used by the Hosts overview export)
+    function downloadTextFile(fileName, text, type) {
+      const url = URL.createObjectURL(new Blob([text], { type }));
+      const link = document.createElement("a");
+      try {
+        link.href = url;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+      } finally {
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+      }
+    }
+    const reportBaseName = () => getCurrentFileName().replace(/\.html?$/i, "") || "snaffler";
+
     function csvEscape(v) {
       const s = String(v ?? "");
       // Always quote; escape quotes by doubling them
@@ -1621,24 +1638,70 @@ $Header = @'
       return csv;
     }
 
-    function exportCurrentViewToCsv() {
-      // view[] contains indexes into data[] for the current filtered/sorted dataset
-      const rows = view.map(i => data[i]);
+    // CSV keeps its format (every value quoted, CRLF). TSV / JSON use the same columns (flag and
+    // reviewed: 1/0 in TSV, true/false in JSON); TXT lists the UNC paths, each path once.
+    const TABLE_EXPORT_FORMATS = {
+      csv:  { ext: "csv",  type: "text/csv;charset=utf-8", hint: "Visible columns; flag / reviewed as 1 / 0" },
+      tsv:  { ext: "tsv",  type: "text/tab-separated-values;charset=utf-8", hint: "Visible columns, tab-separated (pastes into Excel)" },
+      json: { ext: "json", type: "application/json;charset=utf-8", hint: "Visible columns; one object per row" },
+      txt:  { ext: "txt",  type: "text/plain;charset=utf-8", hint: "UNC paths only, one per line, each path once" }
+    };
+    function buildTableExport(rows, format) {
+      if (format === "csv") return buildCsvFromRows(rows);
+      if (format === "txt") {
+        const seen = new Set();
+        for (const r of rows) if (r.unc) seen.add(r.unc);
+        return Array.from(seen).join("\n");
+      }
+      const keys = COLS.filter(c => visibleCols.has(c.key) && c.key !== "actions").map(c => c.key);
+      if (format === "json") {
+        const obj = r => { const o = {}; for (const k of keys) o[k] = k === "check" || k === "done" ? !!r[k] : (r[k] ?? ""); return o; };
+        return rows.length ? "[\n" + rows.map(r => JSON.stringify(obj(r))).join(",\n") + "\n]" : "[]";
+      }
+      const cell = (r, k) => k === "check" || k === "done" ? (r[k] ? "1" : "0") : String(r[k] ?? "").replace(/[\t\r\n]+/g, " ");
+      return [keys.join("\t"), ...rows.map(r => keys.map(k => cell(r, k)).join("\t"))].join("\n");
+    }
 
-      const csv = buildCsvFromRows(rows);
-      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-
-      const currentFileName = getCurrentFileName();
-      const base = currentFileName.replace(/\.html$/i, "");
-      const outName = `${base}_filtered_${rows.length}.csv`;
-
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = outName;
-      a.click();
-
-      // (optional) cleanup
-      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    function wireTableExport() {
+      const btn = document.getElementById("table-export-btn");
+      const panel = document.getElementById("table-export-panel");
+      if (!btn || !panel) return;
+      const note = document.getElementById("table-export-note");
+      const hint = document.getElementById("table-export-hint");
+      const KEY = "snaffler_table_export";
+      const format = () => panel.querySelector('input[name="tx-format"]:checked').value;
+      try {
+        const saved = localStorage.getItem(KEY);
+        const input = saved && panel.querySelector(`input[name="tx-format"][value="${CSS.escape(saved)}"]`);
+        if (input) input.checked = true;
+      } catch {}
+      const update = () => {
+        const n = view.length.toLocaleString();
+        note.textContent = view.length === rowCount ? `All ${n} rows, in the table's order` : `${n} rows matching the filters, in the table's order`;
+        hint.textContent = TABLE_EXPORT_FORMATS[format()].hint;
+      };
+      btn.addEventListener("click", update); // the toolbar menu code opens and closes the panel
+      panel.addEventListener("change", () => {
+        try { localStorage.setItem(KEY, format()); } catch {}
+        update();
+      });
+      for (const action of panel.querySelectorAll("[data-table-export]")) {
+        action.dataset.label = action.textContent;
+        action.addEventListener("click", () => {
+          const f = format(), fmt = TABLE_EXPORT_FORMATS[f];
+          const text = buildTableExport(view.map(i => data[i]), f);
+          if (action.dataset.tableExport === "copy") {
+            copyToClipboard(text);
+            clearTimeout(action._flash);
+            action.textContent = "Copied";
+            action._flash = setTimeout(() => { action.textContent = action.dataset.label; }, 1200);
+            return;
+          }
+          // CSV gets a UTF-8 BOM so Excel reads non-ASCII paths and content correctly
+          const body = f === "csv" ? String.fromCharCode(0xFEFF) + text : text + "\n";
+          downloadTextFile(`${reportBaseName()}_filtered_${view.length}${f === "txt" ? "_paths" : ""}.${fmt.ext}`, body, fmt.type);
+        });
+      }
     }
 
     // ----------------------------
@@ -1702,8 +1765,7 @@ $Header = @'
     function wireHeader() {
       wireProgressTransfer();
 
-      const exportCsvBtn = document.getElementById("export-csv");
-      if (exportCsvBtn) exportCsvBtn.addEventListener("click", exportCurrentViewToCsv);
+      wireTableExport();
 
       const themeBtn = document.getElementById("theme-toggle");
       if (themeBtn) {
@@ -2671,18 +2733,7 @@ $Header = @'
         // Download: CSV gets a UTF-8 BOM so Excel reads non-ASCII names and comments correctly
         const fmt = HOSTS_EXPORT_FORMATS[format];
         const body = (format === "csv" ? String.fromCharCode(0xFEFF) : "") + text + "\n";
-        const base = getCurrentFileName().replace(/\.html?$/i, "") || "snaffler";
-        const url = URL.createObjectURL(new Blob([body], { type: fmt.type }));
-        const link = document.createElement("a");
-        try {
-          link.href = url;
-          link.download = `${base}_${EXPORT_FILE[content]}.${fmt.ext}`;
-          document.body.appendChild(link);
-          link.click();
-        } finally {
-          link.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 2000);
-        }
+        downloadTextFile(`${reportBaseName()}_${EXPORT_FILE[content]}.${fmt.ext}`, body, fmt.type);
         flash(btn, "Downloaded");
       }
 
@@ -3424,6 +3475,25 @@ $css = @"
 
   #show-help { min-width: 36px; font-weight: 700; }
 
+  /* Progress menu in the header (opened and closed by the toolbar menu code): plain menu items
+     instead of the header's filled buttons */
+  .hdr-menu .tb-menu-panel { right: 2px; min-width: 290px; } /* 2px: the header buttons' side margin */
+  .hdr-menu .tb-menu-note { max-width: 300px; line-height: 1.45; }
+  .hdr-menu .tb-menu-panel button {
+    width: 100%;
+    margin: 0;
+    padding: 7px 10px;
+    border-radius: 3px;
+    background: none;
+    color: inherit;
+    font-size: 13px;
+    text-align: left;
+    white-space: nowrap;
+  }
+  .hdr-menu .tb-menu-panel button:hover,
+  .hdr-menu .tb-menu-panel button:active { background: var(--fb-hover); transform: none; }
+  .hdr-menu .tb-menu-panel button:disabled { background: none; opacity: 0.45; cursor: default; }
+
   /* Severity mini-colors in header */
   .hdr-sub .sev.black { color: #fff; }
   .hdr-sub .sev.red { color: #ff6b6b; }
@@ -3765,6 +3835,9 @@ $css = @"
   .tb .tb-menu-panel button:disabled { background: none; }
   .tb-menu-note { max-width: 260px; padding: 6px 10px 4px; font-size: 11px; color: var(--fb-dim); }
   .tb-menu-sep { height: 1px; margin: 4px 0; background: var(--fb-line); }
+  /* Export menu: format (segmented, same look as the Hosts export), then Copy / Download */
+  .tb-export-panel { min-width: 270px; }
+  .tb-export-formats { align-self: flex-start; margin: 4px 10px 2px; }
 
   /* Unescape is an on/off toggle; Reset marks is kept quiet until hovered */
   .tb #toggle-readable[aria-pressed="true"] { border-color: var(--fb-accent-strong); background: var(--fb-accent); color: #fff; }
@@ -3814,25 +3887,26 @@ $css = @"
      ========================= */
   #loot-table {
     width: 100%;
-    max-width: 100%;
+    /* Narrower windows scroll the page sideways instead of squeezing the content column to nothing */
+    min-width: 1200px;
     margin-top: 5px;
     table-layout: fixed;
     border-collapse: collapse;
     font-size: 14px;
   }
 
-  /* Column widths (needs your <colgroup> classes) */
+  /* Column widths (needs the <colgroup> classes). Short columns have fixed widths (550px in
+     all); rule, keyword and UNC grow and shrink with the window (percent of the table width);
+     content (no width) takes the rest: about 170px at 1200px, 260px at 1366px, 600px at 1920px. */
   #loot-table col.c-check { width: 32px; }
   #loot-table col.c-done { width: 32px; }
   #loot-table col.c-sev { width: 86px; }
   #loot-table col.c-actions { width: 140px; }
   #loot-table col.c-mod { width: 160px; }
   #loot-table col.c-ext { width: 100px; }
-  #loot-table col.c-rule { width: 185px; }
-  #loot-table col.c-key { width: 160px; }
-
-  /* Let UNC + content take the remaining space */
-  #loot-table col.c-unc { width: 360px; }
+  #loot-table col.c-rule { width: 10%; }
+  #loot-table col.c-key { width: 8%; }
+  #loot-table col.c-unc { width: 21%; }
   /* c-content: no width => gets the rest */
 
   /* Default: no wrapping + ellipsis for compact columns */
@@ -4463,8 +4537,15 @@ $titleAndTable = @"
   <div class="hdr-right">
     <button id="show-hosts" type="button" title="Hosts with their shares, findings and review progress">Hosts</button>
     <button id="show-input-info" type="button">Job Info</button>
-    <button id="export-progress" type="button" title="Download flags and reviewed marks for every finding in this report, including hidden rows">Export progress</button>
-    <button id="import-progress" type="button" title="Restore marks from a progress file for this Snaffler input; replaces marks for covered findings">Import progress</button>
+    <div class="tb-menu hdr-menu">
+      <button id="progress-menu" type="button" class="tb-menu-btn" aria-haspopup="true" aria-expanded="false" title="Back up, move or restore your flags and reviewed marks">Progress<span class="tb-caret">&#9662;</span></button>
+      <div class="tb-menu-panel" hidden>
+        <div class="tb-menu-note">Your &#9733; and &#10003; marks are saved in this browser only (localStorage). Export them as a file to keep a backup or to continue on another computer.</div>
+        <div class="tb-menu-sep"></div>
+        <button id="export-progress" type="button" title="Download flags and reviewed marks for every finding in this report, including hidden rows">Export progress (download JSON)</button>
+        <button id="import-progress" type="button" title="Restore marks from a progress file for this Snaffler input; replaces marks for covered findings">Import progress from file&#8230;</button>
+      </div>
+    </div>
     <input id="progress-file" type="file" accept=".json,application/json" aria-label="Progress JSON file" hidden>
     <button id="theme-toggle" type="button" title="Toggle theme">Light mode</button>
     <button id="show-help" type="button" title="Keyboard shortcuts and about (?)" aria-label="Help">?</button>
@@ -4517,7 +4598,22 @@ $titleAndTable = @"
     </div>
   </div>
   <button id="toggle-readable" type="button" aria-pressed="false" title="Show content with escape sequences decoded (experimental)">Unescape</button>
-  <button id="export-csv" type="button" title="Export the rows matching the current filters to CSV">Export CSV</button>
+  <div class="tb-menu">
+    <button id="table-export-btn" type="button" class="tb-menu-btn" aria-haspopup="true" aria-expanded="false" title="Copy or download the rows matching the current filters (CSV, TSV, JSON, TXT)">Export<span class="tb-caret">&#9662;</span></button>
+    <div id="table-export-panel" class="tb-menu-panel tb-export-panel" hidden>
+      <div id="table-export-note" class="tb-menu-note"></div>
+      <div class="tb-export-formats hx-formats" role="radiogroup" aria-label="Format">
+        <label><input type="radio" name="tx-format" value="csv" checked><span>CSV</span></label>
+        <label><input type="radio" name="tx-format" value="tsv"><span>TSV</span></label>
+        <label><input type="radio" name="tx-format" value="json"><span>JSON</span></label>
+        <label><input type="radio" name="tx-format" value="txt"><span>TXT</span></label>
+      </div>
+      <div id="table-export-hint" class="tb-menu-note"></div>
+      <div class="tb-menu-sep"></div>
+      <button type="button" data-table-export="copy" data-keep-open>Copy to clipboard</button>
+      <button type="button" data-table-export="download">Download file</button>
+    </div>
+  </div>
   <button id="reset-progress" type="button" class="tb-danger" title="Delete all flags and reviewed marks of this report">Reset marks&#8230;</button>
 </div>
 
@@ -4731,7 +4827,7 @@ $helpModal = @'
           <dt><kbd>Space</kbd></dt><dd>Tick or untick the focused box</dd>
           <dt><kbd>1</kbd> / <kbd>2</kbd></dt><dd>Toggle &#9733; / &#10003; of the focused row</dd>
         </dl>
-        <p class="help-about ji-sub">Review marks are saved automatically in this browser. <em>Export progress</em> downloads a JSON backup for every finding in this report, including hidden rows. <em>Import progress</em> restores the saved states, including cleared boxes, for covered findings; other findings keep their marks. Progress transfers between full, split and re-sorted reports of the exact same Snaffler input (matching SHA256).</p>
+        <p class="help-about ji-sub">Review marks are saved automatically in this browser. In the <em>Progress</em> menu, <em>Export progress</em> downloads a JSON backup for every finding in this report, including hidden rows. <em>Import progress</em> restores the saved states, including cleared boxes, for covered findings; other findings keep their marks. Progress transfers between full, split and re-sorted reports of the exact same Snaffler input (matching SHA256).</p>
       </section>
       <section class="ji-sec">
         <h3>Mouse</h3>
