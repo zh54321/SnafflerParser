@@ -4,7 +4,7 @@
 	.Description
 	Split, sort and beautify the Snaffler output.
 	Adds explorer++ integration for easy file and share browsing (runas /netonly support)
-	.Parameter outformat
+	.Parameter OutputFormat
 	Output options: 
 		- all : write txt, csv, html and json
 		- txt : write txt
@@ -12,52 +12,72 @@
 		- json : write json
 		- html : write html
 		- default : write txt, csv, html
-	.Parameter in
+	Legacy alias: -outformat.
+	.Parameter InputPath
 	Input file (full path or file name)
 	Defaults to snafflerout.txt
-	.Parameter sort
+	Legacy alias: -in. Reports are written to the current working directory.
+	.Parameter SortBy
 	Field to sort output:
 		- modified: File modified date (default)
 		- keyword: Snaffler keyword
 		- unc: File UNC Path
-	- rule: Snaffler rule name
-	.Parameter split
-	Will create splitted (by severity black, red, yellow, green) export files
-	.Parameter gridview
-	Analyze the file and display in PS gridview
-	.Parameter gridviewload
-	Switch to load an existing PS gridview output (CSV)
-	.Parameter gridin
-	Gridview CSV to load with -gridviewload (full path or filename)
-	Defaults to the file -gridview wrote for the -in file: <input name without extension>_loot_gridview.csv in the current folder (snafflerout_loot_gridview.csv)
-	.Parameter pte
-	pte (pass to explorer) exports the shares to Explorer++ as bookmarks (grouped by host)
-	Explorer++ must be configured to be in Portable mode (settings saved in xml file) and only one instance is allowed.
-	.Parameter snaffel
-	Run Snaffler and execute parser with default settings.
+		- rule: Snaffler rule name
+	Severity is always the primary sort. Modified dates sort newest first; other fields sort ascending.
+	Legacy alias: -sort.
+	.Parameter SplitBySeverity
+	Write additional export files for each nonempty severity (black, red, yellow, green), keeping the full reports.
+	Legacy alias: -split.
+	.Parameter ShowGridView
+	Parse and export the normal reports, save a GridView CSV, then open the findings in Out-GridView.
+	Selected rows are opened in Explorer++.
+	Legacy alias: -gridview.
+	.Parameter LoadGridView
+	Open a saved GridView CSV instead of parsing and exporting reports. Export options are ignored in this mode.
+	Selected rows are opened in Explorer++.
+	Legacy alias: -gridviewload.
+	.Parameter GridViewPath
+	GridView CSV to open with -LoadGridView (full path or filename).
+	Defaults to <input name without extension>_loot_gridview.csv in the current working directory
+	(snafflerout_loot_gridview.csv for the default InputPath).
+	Legacy alias: -gridin.
+	.Parameter ExplorerPath
+	Explorer++ executable used for selected GridView rows and to locate config.xml for bookmark export.
+	Defaults to .\Explorer++.exe relative to the current working directory.
+	Legacy alias: -explorerpp.
+	.Parameter ExportBookmarks
+	Replace existing Explorer++ Bookmarks Toolbar bookmarks with discovered shares, grouped by host.
+	Creates or updates config.xml beside ExplorerPath for portable mode.
+	Legacy alias: -pte.
+	.Parameter RunSnaffler
+	Run .\Snaffler.exe -o snafflerout.txt -s -y, then parse InputPath.
+	Uses the current working directory. Leave InputPath at its default to parse the newly generated log.
+	Legacy alias: -snaffel.
+	.Parameter Help
+	Show full script help without parsing or exporting.
 	.Example
 	.\snafflerparser.ps1 
 	(will try to load snafflerout.txt and output in HTML, CSV and TXT format)
 	.Example
-	.\snafflerparser.ps1 -in mysnaffleroutput.tvs
-	(will try to load mysnaffleroutput.tvs in HTML, CSV and TXT format)
+	.\snafflerparser.ps1 -InputPath mysnaffleroutput.tsv
+	(will try to load mysnaffleroutput.tsv in HTML, CSV and TXT format)
 	.Example
-	.\snafflerparser.ps1 -outformat csv -split
-	(will store results as CSV and split the files by severity)
+	.\snafflerparser.ps1 -OutputFormat csv -SplitBySeverity
+	(will store results as CSV and write additional files by severity)
 	.Example
-	.\snafflerparser.ps1 -sort unc
+	.\snafflerparser.ps1 -SortBy unc
 	(will sort by the column unc)
 	.Example
-	.\snafflerparser.ps1 -gridview
+	.\snafflerparser.ps1 -ShowGridView
 	(Will  additionally show the output in PS Gridview and save the gridview for later use)
 	.Example
-	.\snafflerparser.ps1 -gridviewload
+	.\snafflerparser.ps1 -LoadGridView
 	(Load an existing gridview (defaults to snafflerout_loot_gridview.csv))
 	.Example
-	.\snafflerparser.ps1 -gridviewload -gridin mygridviewfile.csv
+	.\snafflerparser.ps1 -LoadGridView -GridViewPath mygridviewfile.csv
 	(Load specific gridview file)
 	.Example
-	.\snafflerparser.ps1 -pte
+	.\snafflerparser.ps1 -ExportBookmarks
 	(Add Shares as Bookmarks to explorer++)
 
 	.LINK
@@ -65,30 +85,46 @@
 #>
 [CmdletBinding()]
 Param (
+	[Alias('in')]
+	[Parameter(Position = 0)]
 	[String]
-	$in = 'snafflerout.txt',
+	$InputPath = 'snafflerout.txt',
+	[Alias('sort')]
+	[Parameter(Position = 1)]
 	[ValidateSet("modified", "keyword", "rule", "unc")]
 	[String]
-	$sort = "modified",
+	$SortBy = "modified",
+	[Alias('outformat')]
+	[Parameter(Position = 2)]
 	[ValidateSet("all", "csv", "txt", "json","html","default")]
 	[String]
-	$outformat = "default",
+	$OutputFormat = "default",
+	[Alias('gridview')]
 	[switch]
-	$gridview,
+	$ShowGridView,
+	[Alias('gridviewload')]
 	[switch]
-	$gridviewload,
+	$LoadGridView,
+	[Alias('split')]
 	[switch]
-	$split,
+	$SplitBySeverity,
+	[Alias('gridin')]
+	[Parameter(Position = 3)]
 	[String]
-	$gridin = '',
+	$GridViewPath = '',
+	# Preserve the formerly unambiguous -ex and -exp abbreviations.
+	[Alias('explorerpp', 'ex', 'exp')]
+	[Parameter(Position = 4)]
 	[String]
-	$explorerpp = '.\Explorer++.exe',
+	$ExplorerPath = '.\Explorer++.exe',
+	[Alias('pte')]
 	[switch]
-	$pte,
+	$ExportBookmarks,
+	[Alias('snaffel')]
 	[switch]
-	$snaffel,
+	$RunSnaffler,
 	[switch]
-	$help
+	$Help
 )
 
 # 5.1 writes a "#TYPE ..." header unless -NoTypeInformation is passed;
@@ -208,11 +244,11 @@ function Write-FindingsSummary {
 
 function gridview($action){
 	if ($action -eq "load") {
-		# Default: the file -gridview writes for this input (<input name without extension>_loot_gridview.csv)
-		$gridPath = if ($gridin) { $gridin } else { "$([System.IO.Path]::GetFileNameWithoutExtension($inPath))_loot_gridview.csv" }
+		# Default: the file -ShowGridView writes for this input (<input name without extension>_loot_gridview.csv)
+		$gridPath = if ($GridViewPath) { $GridViewPath } else { "$([System.IO.Path]::GetFileNameWithoutExtension($inPath))_loot_gridview.csv" }
 		Write-Host "  CSV     $gridPath"
 		if (!(Test-Path -LiteralPath $gridPath -PathType Leaf)) {
-			throw "GridView CSV not found: $gridPath. Use -gridin to specify the CSV file."
+			throw "GridView CSV not found: $gridPath. Use -GridViewPath to specify the CSV file."
 		}
 		Write-Host ''
 		Write-Host '[GridView] Opening saved findings. Select rows to browse in Explorer++.'
@@ -225,15 +261,15 @@ function gridview($action){
 	}
 	$countpassthruobjec = $passthruobjec | Measure-Object -Line -Property unc
 	if ($countpassthruobjec.lines -ge 1) {
-		if (!(Test-Path -LiteralPath $explorerpp -PathType Leaf)) {
-			throw "Explorer++ not found: $explorerpp. Use -explorerpp to specify the executable."
+		if (!(Test-Path -LiteralPath $ExplorerPath -PathType Leaf)) {
+			throw "Explorer++ not found: $ExplorerPath. Use -ExplorerPath to specify the executable."
 		} else {
 			Write-Host ("[Explorer++] Opening {0:N0} selected locations." -f $countpassthruobjec.lines)
 			Write-Host '[i] Use runas /netonly for a different user; disable multiple instances for tabs.'
 			foreach ($path in $passthruobjec.unc) {
 				$pathtoopen = (Split-Path -Path $path -Parent)
 				# Danger danger Invoke-Expression
-				& $explorerpp $pathtoopen
+				& $ExplorerPath $pathtoopen
 				Start-Sleep -Milliseconds 500
 			}
 		}
@@ -245,10 +281,10 @@ function gridview($action){
 
 function explorerpp($objects) {
 
-    $explorerppfolder = Split-Path $explorerpp
+    $explorerppfolder = Split-Path $ExplorerPath
     $configPath = Join-Path $explorerppfolder "config.xml"
 
-    # If explorerpp is ".\Explorer++.exe", Split-Path returns "."
+    # If ExplorerPath is ".\Explorer++.exe", Split-Path returns "."
     if ($explorerppfolder -eq ".") {
         $configPath = Join-Path $pwd "config.xml"
     }
@@ -1810,6 +1846,10 @@ $Header = @'
 
       if (infoBtn && modal && closeBtn) {
         function openModal() {
+          const admin = document.getElementById("ji-admin"); // from the share list and the findings
+          if (admin) admin.textContent = describeAdminAccess();
+          const roles = document.getElementById("ji-roles");
+          if (roles) roles.textContent = describeRoles();
           modal.classList.add("open");
           modal.setAttribute("aria-hidden", "false");
         }
@@ -2360,7 +2400,7 @@ $Header = @'
 
     // ----------------------------
     // Hosts overview (Hosts button): one row per host with its shares, findings per severity,
-    // review progress and the newest file; a host expands to its shares. Counts cover the whole
+    // and review progress; a host expands to its shares. Counts cover the whole
     // report, or only the rows matching the filters ("Match current filters"). "Show only" and
     // "Hide" / "Unhide" set the table's Share filter for a host or a share.
     // ----------------------------
@@ -2401,16 +2441,78 @@ $Header = @'
         h.shareCount = h.shares.length;
         h.shareIds = h.shares.filter(s => s.id >= 0).map(s => s.id);
         h.search = h.key + "\n" + h.shares.map(s => s.key).join("\n"); // what the search box matches
+        // Admin access: a readable C$ or ADMIN$ (listed in the [Share] lines or holding findings)
+        // normally needs local admin rights. Other drive shares (D$, ...) are often shared by hand.
+        // A domain controller has both SYSVOL and NETLOGON.
+        const names = new Set();
+        for (const s of h.shares) {
+          const name = shareNameOfUnc(s.key);
+          names.add(name);
+          s.admin = name === "c$" || name === "admin$";
+        }
+        h.adminShares = h.shares.filter(s => s.admin).map(s => shareNameOfUnc(s.label)).sort();
+        h.admin = h.adminShares.length > 0;
+        h.dc = names.has("sysvol") && names.has("netlogon");
+        // Server roles from well-known share names: [{ role, hint, shares: ["WsusContent", ...] }]
+        h.roleTags = [];
+        for (const r of HOST_ROLES) {
+          const found = h.shares.filter(s => r.test(shareNameOfUnc(s.key))).map(s => shareNameOfUnc(s.label));
+          if (found.length) h.roleTags.push({ role: r.role, hint: r.hint, shares: found.sort() });
+        }
+        h.roles = (h.dc ? ["DC"] : []).concat(h.roleTags.map(t => t.role)); // export, search, Job Info
+        h.hostSearch = h.key + (h.roles.length ? "\n" + h.roles.join("\n").toLowerCase() : "");
+        h.search += h.roles.length ? "\n" + h.roles.join("\n").toLowerCase() : ""; // "wsus", "sccm", "ca?"
       }
       return list;
+    }
+    // Server roles, recognized by share names (lower-case). Only readable shares are in the share
+    // list, so a missing tag does not mean the role is missing. DC: SYSVOL + NETLOGON (see above).
+    const HOST_ROLES = [
+      { role: "SCCM site", hint: "Configuration Manager site server",
+        test: n => n === "sms_site" || /^sms_[a-z0-9]{3}$/.test(n) },
+      { role: "SCCM DP", hint: "Configuration Manager distribution point (content library, packages, PXE)",
+        test: n => /^sccmcontentlib[a-z]?\$$/.test(n) || /^smspkg[a-z]\$$/.test(n) || n === "smssig$" || n === "sms_dp$" },
+      { role: "WSUS", hint: "Windows Server Update Services",
+        test: n => n === "wsuscontent" || n === "updateservicespackages" || n === "wsustemp" },
+      { role: "CA?", hint: "Possible certificate authority (the CertEnroll publication point can be on another server)",
+        test: n => n === "certenroll" || n === "certenroll$" },
+      { role: "WDS", hint: "Windows Deployment Services (boot images)",
+        test: n => n === "reminst" },
+      { role: "MDT", hint: "MDT deployment share (check Bootstrap.ini / CustomSettings.ini)",
+        test: n => n === "deploymentshare$" || n === "mdtdeploymentshare$" },
+      { role: "Abacus", hint: "Abacus business software (ERP: accounting, payroll, HR data)",
+        test: n => n === "abac" || n === "abac$" }
+    ];
+    function getHostIndex() {
+      if (!hostIndex) hostIndex = buildHostIndex();
+      return hostIndex;
+    }
+    // "\\host\share" -> "share"
+    function shareNameOfUnc(unc) { return String(unc).split("\\").slice(3).join("\\"); }
+
+    // Job Info: server roles, e.g. "2 DC, 1 SCCM site, 1 WSUS"
+    function describeRoles() {
+      const count = new Map();
+      for (const h of getHostIndex()) for (const r of h.roles) count.set(r, (count.get(r) || 0) + 1);
+      const order = ["DC", ...HOST_ROLES.map(r => r.role)];
+      const parts = order.filter(r => count.has(r)).map(r => `${count.get(r).toLocaleString()} ${r}`);
+      return parts.length ? parts.join(", ") : "none recognized";
+    }
+
+    // Job Info: hosts with admin access, e.g. "52 hosts (1 DC)"
+    function describeAdminAccess() {
+      const admin = getHostIndex().filter(h => h.admin), dcs = admin.filter(h => h.dc).length;
+      if (!admin.length) return "none";
+      return `${admin.length.toLocaleString()} host${admin.length === 1 ? "" : "s"}` +
+        (dcs ? ` (${dcs.toLocaleString()} DC${dcs === 1 ? "" : "s"})` : "");
     }
 
     // Counts per share in one pass over the findings (by share id), then summed up per host
     function computeHostStats(onlyMatching) {
-      if (!hostIndex) hostIndex = buildHostIndex();
+      getHostIndex();
       const n = shares.length; // slot n stays 0: listed shares without findings (id -1)
       const count = new Uint32Array(n + 1), sev = new Uint32Array((n + 1) * 4), reviewed = new Uint32Array(n + 1),
-            flagged = new Uint32Array(n + 1), newest = new Float64Array(n + 1);
+            flagged = new Uint32Array(n + 1);
       const rows = onlyMatching ? view.length : rowCount;
       for (let k = 0; k < rows; k++) {
         const i = onlyMatching ? view[k] : k;
@@ -2419,22 +2521,19 @@ $Header = @'
         if (rowSevRank[i] < 4) sev[id * 4 + rowSevRank[i]]++;
         if (r.done) reviewed[id]++;
         if (r.check) flagged[id]++;
-        if (rowTime[i] > newest[id]) newest[id] = rowTime[i];
       }
       for (const h of hostIndex) {
-        h.findings = 0; h.sev = [0, 0, 0, 0]; h.reviewed = 0; h.flagged = 0; h.newest = 0; h.sharesWithFindings = 0;
+        h.findings = 0; h.sev = [0, 0, 0, 0]; h.reviewed = 0; h.flagged = 0; h.sharesWithFindings = 0;
         for (const s of h.shares) {
           const j = s.id >= 0 ? s.id : n;
           s.findings = count[j];
           s.sev = [sev[j * 4], sev[j * 4 + 1], sev[j * 4 + 2], sev[j * 4 + 3]];
           s.reviewed = reviewed[j];
           s.flagged = flagged[j];
-          s.newest = newest[j];
           h.findings += s.findings;
           for (let v = 0; v < 4; v++) h.sev[v] += s.sev[v];
           h.reviewed += s.reviewed;
           h.flagged += s.flagged;
-          if (s.newest > h.newest) h.newest = s.newest;
           if (s.findings) h.sharesWithFindings++;
         }
       }
@@ -2457,16 +2556,17 @@ $Header = @'
     // JSON uses `keys`; shareCounts also has `nested` (each host with its counts and its shares).
     function buildHostsExport(list, content, query = "", onlyWithFindings = false) {
       if (onlyWithFindings) list = list.filter(h => h.findings > 0);
-      const date = t => t ? new Date(t).toISOString().slice(0, 10) : "";
-      const COUNT_HEAD = ["Findings", "Black", "Red", "Yellow", "Green", "Reviewed", "Flagged", "Newest file"];
-      const COUNT_KEYS = ["findings", "black", "red", "yellow", "green", "reviewed", "flagged", "newestFile"];
-      const counts = o => [o.findings, ...o.sev, o.reviewed, o.flagged, date(o.newest)];
-      const sharesOf = h => (!query || h.key.includes(query) ? h.shares : h.shares.filter(s => s.key.includes(query)))
+      const COUNT_HEAD = ["Findings", "Black", "Red", "Yellow", "Green", "Reviewed", "Flagged"];
+      const COUNT_KEYS = ["findings", "black", "red", "yellow", "green", "reviewed", "flagged"];
+      const counts = o => [o.findings, ...o.sev, o.reviewed, o.flagged];
+      // A search for the host name or a role (e.g. "wsus") keeps all of the host's shares
+      const sharesOf = h => (!query || h.hostSearch.includes(query) ? h.shares : h.shares.filter(s => s.key.includes(query)))
         .filter(s => !onlyWithFindings || s.findings > 0);
       const shareName = s => String(s.label).split("\\").slice(3).join("\\") || s.label;
-      const hostHead = ["Host", "Shares", "Shares with findings", ...COUNT_HEAD];
-      const hostKeys = ["host", "shareCount", "sharesWithFindings", ...COUNT_KEYS];
-      const hostRow = h => [h.label, h.shareCount, h.sharesWithFindings, ...counts(h)];
+      // Admin / DC: true / false (JSON), yes / no (CSV, TSV, TXT). Roles: list (JSON), "DC; WSUS"
+      const hostHead = ["Host", "Admin", "DC", "Roles", "Shares", "Shares with findings", ...COUNT_HEAD];
+      const hostKeys = ["host", "admin", "dc", "roles", "shareCount", "sharesWithFindings", ...COUNT_KEYS];
+      const hostRow = h => [h.label, !!h.admin, !!h.dc, h.roles, h.shareCount, h.sharesWithFindings, ...counts(h)];
 
       if (content === "hosts") return { head: ["Host"], keys: ["host"], rows: list.map(h => [h.label]), plain: true };
       if (content === "shares") {
@@ -2476,21 +2576,22 @@ $Header = @'
       }
       if (content === "hostCounts") return { head: hostHead, keys: hostKeys, rows: list.map(hostRow) };
 
-      const head = ["Host", "Share", "UNC", "Comment", ...COUNT_HEAD];
-      const keys = ["host", "share", "unc", "comment", ...COUNT_KEYS];
+      // One row per share; Admin / DC / Roles belong to the host (JSON: on the host, not on its shares)
+      const head = ["Host", "Admin", "DC", "Roles", "Share", "UNC", "Comment", ...COUNT_HEAD];
+      const keys = ["host", "admin", "dc", "roles", "share", "unc", "comment", ...COUNT_KEYS];
       const rows = [], nested = [];
       for (const h of list) {
-        const shareRows = sharesOf(h).map(s => [h.label, shareName(s), s.label, s.comment, ...counts(s)]);
+        const shareRows = sharesOf(h).map(s => [h.label, !!h.admin, !!h.dc, h.roles, shareName(s), s.label, s.comment, ...counts(s)]);
         if (!shareRows.length) continue; // only with findings: the matching shares have none
         rows.push(...shareRows);
-        nested.push({ ...hostsExportObject(hostKeys, hostRow(h)), shares: shareRows.map(r => hostsExportObject(keys.slice(1), r.slice(1))) });
+        nested.push({ ...hostsExportObject(hostKeys, hostRow(h)), shares: shareRows.map(r => hostsExportObject(keys.slice(4), r.slice(4))) });
       }
       return { head, keys, rows, nested };
     }
-    // Row -> object for JSON (no newest file -> null)
+    // Row -> object for JSON
     function hostsExportObject(keys, row) {
       const o = {};
-      keys.forEach((k, i) => { o[k] = k === "newestFile" && row[i] === "" ? null : row[i]; });
+      keys.forEach((k, i) => { o[k] = row[i]; });
       return o;
     }
 
@@ -2505,7 +2606,8 @@ $Header = @'
         const value = x.plain ? x.rows.map(r => r[0]) : x.nested || x.rows.map(r => hostsExportObject(x.keys, r));
         return JSON.stringify(value, null, 2);
       }
-      const oneLine = v => String(v).replace(/[\t\r\n]+/g, " ");
+      const str = v => typeof v === "boolean" ? (v ? "yes" : "no") : Array.isArray(v) ? v.join("; ") : String(v); // Admin / DC / Roles
+      const oneLine = v => str(v).replace(/[\t\r\n]+/g, " ");
       if (format === "tsv") return [x.head, ...x.rows].map(r => r.map(oneLine).join("\t")).join("\n");
       if (format === "txt") {
         if (x.plain) return x.rows.map(r => oneLine(r[0])).join("\n");
@@ -2516,7 +2618,7 @@ $Header = @'
         const line = r => r.map((v, c) => numeric[c] ? v.padStart(width[c]) : v.padEnd(width[c])).join("  ").trimEnd();
         return [line(table[0]), width.map(w => "-".repeat(w)).join("  "), ...table.slice(1).map(line)].join("\n");
       }
-      const cell = v => /[",\r\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+      const cell = v => /[",\r\n]/.test(str(v)) ? '"' + str(v).replace(/"/g, '""') + '"' : str(v);
       return [x.head, ...x.rows].map(r => r.map(cell).join(",")).join("\n");
     }
 
@@ -2528,10 +2630,9 @@ $Header = @'
       const search = document.getElementById("hosts-search");
       const match = document.getElementById("hosts-match");
       const nf = n => facetNumberFormat.format(n); // ~30x faster than toLocaleString() per call (thousands per render)
-      const date = t => t ? new Date(t).toISOString().slice(0, 10) : "";
       const SEV = ["black", "red", "yellow", "green"];
       const COLS = [["host", "Host"], ["shares", "Shares"], ["findings", "Findings"], ["black", "Black"], ["red", "Red"],
-                    ["yellow", "Yellow"], ["green", "Green"], ["reviewed", "Reviewed"], ["flagged", "Flagged"], ["newest", "Newest file"], ["", "Actions"]];
+                    ["yellow", "Yellow"], ["green", "Green"], ["reviewed", "Reviewed"], ["flagged", "Flagged"], ["", "Actions"]];
       // Render limits (layout cost grows with the rows): at most 500 hosts, and no new host once
       // 1,000 rows (hosts + expanded shares) are rendered. Export still covers every listed host.
       const HOSTS_LIST_MAX = 500, ROWS_MAX = 1000;
@@ -2555,7 +2656,7 @@ $Header = @'
       // Sort value per column (Host sorts by the lower-case name)
       const SORT_VALUE = {
         host: h => h.key, shares: h => h.shareCount, findings: h => h.findings, black: h => h.sev[0], red: h => h.sev[1],
-        yellow: h => h.sev[2], green: h => h.sev[3], reviewed: h => h.reviewed, flagged: h => h.flagged, newest: h => h.newest
+        yellow: h => h.sev[2], green: h => h.sev[3], reviewed: h => h.reviewed, flagged: h => h.flagged
       };
       function sortHosts(list) {
         if (sortKey === "risk") return list.sort(byRisk);
@@ -2567,6 +2668,21 @@ $Header = @'
       }
       const sevCells = sev => sev.map((n, s) => `<td class="h-num ji-s-${SEV[s]}${n ? "" : " h-0"}">${nf(n)}</td>`).join("");
       const sharePart = label => { const p = String(label).split("\\"); return p.length > 3 ? p.slice(3).join("\\") : label; };
+      const DOT = " " + String.fromCharCode(0xB7) + " ";
+      // Actions are left-aligned: an invisible "Show only" keeps Hide in place where there is none
+      const SHOW_ONLY_GHOST = '<button type="button" class="h-ghost" tabindex="-1" aria-hidden="true" disabled>Show only</button>';
+      // Admin access (readable C$ / ADMIN$) and domain controllers (SYSVOL + NETLOGON)
+      const adminOnly = document.getElementById("hosts-admin"); // "Admin hosts only"
+      adminOnly.addEventListener("change", () => render());
+      function hostBadge(h) {
+        const via = escapeHtml(h.adminShares.join(", "));
+        // Server roles (SCCM, WSUS, CA?, WDS, MDT): neutral tags after the ADMIN / DC badge
+        const roles = h.roleTags.map(t => ` <span class="h-badge h-badge-role" title="${escapeHtml(`${t.hint}. Shares: ${t.shares.join(", ")}`)}">${escapeHtml(t.role)}</span>`).join("");
+        if (h.admin && h.dc) return ` <span class="h-badge h-badge-dcadmin" title="Domain controller (SYSVOL and NETLOGON) with readable admin shares: ${via}. Admin access on a DC usually means domain admin.">ADMIN &middot; DC</span>` + roles;
+        if (h.admin) return ` <span class="h-badge h-badge-admin" title="Readable admin shares: ${via}. The scanning account is probably local admin on this host.">ADMIN</span>` + roles;
+        if (h.dc) return ` <span class="h-badge h-badge-dc" title="Domain controller (SYSVOL and NETLOGON); no readable C$ or ADMIN$">DC</span>` + roles;
+        return roles;
+      }
 
       // Count the findings again (marks and filters may have changed while the window was closed).
       // keepOrder: keep the rows where they are (after Hide / Unhide, so the row does not jump away).
@@ -2577,6 +2693,17 @@ $Header = @'
         for (const h of stats) { findings += h.findings; shareTotal += h.shareCount; }
         document.getElementById("hosts-summary").textContent =
           `${nf(stats.length)} hosts \u00B7 ${nf(shareTotal)} shares \u00B7 ${nf(findings)} findings${match.checked ? " matching the filters" : ""}`;
+        // "... admin on 52 hosts (1 DC)"; the Admin hosts only filter is off when there is none
+        const adminHosts = stats.filter(h => h.admin).length, adminDcs = stats.filter(h => h.admin && h.dc).length;
+        if (adminHosts) {
+          document.getElementById("hosts-summary").textContent += `${DOT}admin on ${nf(adminHosts)} host${adminHosts === 1 ? "" : "s"}` +
+            (adminDcs ? ` (${nf(adminDcs)} DC${adminDcs === 1 ? "" : "s"})` : "");
+        }
+        adminOnly.disabled = !adminHosts;
+        if (!adminHosts) adminOnly.checked = false;
+        adminOnly.parentElement.title = adminHosts
+          ? "Show only hosts where the scanning account can read C$ or ADMIN$ (usually local admin)"
+          : "No host with a readable C$ or ADMIN$ in this report";
         render();
       }
 
@@ -2588,8 +2715,8 @@ $Header = @'
           sorted = sortHosts(stats.slice());
           for (const h of sorted) h.shares.sort(byRisk); // expanded rows and the shares CSV
         }
-        const q = search.value.trim().toLowerCase();
-        listed = q ? sorted.filter(h => h.search.includes(q)) : sorted;
+        const q = search.value.trim().toLowerCase(), onlyAdmin = adminOnly.checked;
+        listed = q || onlyAdmin ? sorted.filter(h => (!onlyAdmin || h.admin) && (!q || h.search.includes(q))) : sorted;
 
         const arrow = key => key === sortKey ? (sortAsc ? "\u25B2" : "\u25BC") : (sortKey === "risk" && (key === "black" || key === "red") ? "\u25BC" : "");
         table.tHead.innerHTML = "<tr>" + COLS.map(([key, label]) => key
@@ -2613,24 +2740,22 @@ $Header = @'
             : hiddenShares ? ` <span class="h-tag" title="${hiddenShares} of ${h.shareIds.length} shares with findings are hidden in the table (Share filter)">partly hidden</span>` : "";
           const hostAttr = `data-host="${escapeHtml(h.key)}"`;
           rows.push(`<tr class="h-row${h.findings ? "" : " h-zero"}${hidden ? " h-hidden" : ""}">
-            <td class="h-name"><button type="button" class="h-caret" data-toggle="${escapeHtml(h.key)}" aria-expanded="${open}" title="${open ? "Hide" : "Show"} shares">${open ? "\u25BE" : "\u25B8"}</button><span data-toggle="${escapeHtml(h.key)}">${escapeHtml(h.label)}</span>${tag}</td>
+            <td class="h-name"><button type="button" class="h-caret" data-toggle="${escapeHtml(h.key)}" aria-expanded="${open}" title="${open ? "Hide" : "Show"} shares">${open ? "\u25BE" : "\u25B8"}</button><span data-toggle="${escapeHtml(h.key)}">${escapeHtml(h.label)}</span>${hostBadge(h)}${tag}</td>
             <td class="h-num">${nf(h.shareCount)} <span class="h-dim">\u00B7 ${nf(h.sharesWithFindings)} with findings</span></td>
             <td class="h-num"><b>${nf(h.findings)}</b></td>${sevCells(h.sev)}
             <td class="h-num">${nf(h.reviewed)}</td><td class="h-num">${nf(h.flagged)}</td>
-            <td class="h-num h-dim">${date(h.newest)}</td>
-            <td class="h-act">${h.findings ? `<button type="button" class="h-only" ${hostAttr} title="Show only this host's shares in the table">Show only</button>` : ""}${h.shareIds.length
+            <td class="h-act">${h.findings ? `<button type="button" class="h-only" ${hostAttr} title="Show only this host's shares in the table">Show only</button>` : h.shareIds.length ? SHOW_ONLY_GHOST : ""}${h.shareIds.length
               ? `<button type="button" class="h-hide" ${hostAttr}${hidden ? ` data-unhide="1" title="Show this host's findings in the table again">Unhide` : ` title="Hide this host's findings in the table">Hide`}</button>` : ""}</td>
           </tr>`);
           if (!open) continue;
           for (const s of h.shares) {
             const sHidden = s.id >= 0 && !shareEnabled[s.id];
             rows.push(`<tr class="h-share${s.findings ? "" : " h-zero"}${sHidden ? " h-hidden" : ""}">
-              <td class="h-name h-sub"><span class="h-mono">${escapeHtml(sharePart(s.label))}</span>${s.comment ? ` <span class="hosts-comment">(${escapeHtml(s.comment)})</span>` : ""}${sHidden ? ` <span class="h-tag" title="Hidden in the table (Share filter)">hidden</span>` : ""}</td>
+              <td class="h-name h-sub"><span class="h-mono">${escapeHtml(sharePart(s.label))}</span>${s.comment ? ` <span class="hosts-comment">(${escapeHtml(s.comment)})</span>` : ""}${s.admin ? ` <span class="h-badge h-badge-share" title="Admin share: reading it normally needs local admin rights">admin share</span>` : ""}${sHidden ? ` <span class="h-tag" title="Hidden in the table (Share filter)">hidden</span>` : ""}</td>
               <td class="h-num h-dim">${s.listed ? "" : "not in share list"}</td>
               <td class="h-num"><b>${nf(s.findings)}</b></td>${sevCells(s.sev)}
               <td class="h-num">${nf(s.reviewed)}</td><td class="h-num">${nf(s.flagged)}</td>
-              <td class="h-num h-dim">${date(s.newest)}</td>
-              <td class="h-act">${s.findings && s.id >= 0 ? `<button type="button" class="h-only" data-share-id="${s.id}" title="Show only this share in the table">Show only</button>` : ""}${s.id >= 0
+              <td class="h-act">${s.findings && s.id >= 0 ? `<button type="button" class="h-only" data-share-id="${s.id}" title="Show only this share in the table">Show only</button>` : s.id >= 0 ? SHOW_ONLY_GHOST : ""}${s.id >= 0
                 ? `<button type="button" class="h-hide" data-share-id="${s.id}"${sHidden ? ` data-unhide="1" title="Show this share's findings in the table again">Unhide` : ` title="Hide this share's findings in the table">Hide`}</button>` : ""}</td>
             </tr>`);
           }
@@ -2703,7 +2828,7 @@ $Header = @'
           : content === "hostCounts" ? `${nf(data.rows.length)} hosts`
           : `${nf(data.rows.length)} shares on ${nf(data.nested.length)} hosts`;
         const scope = match.checked ? "with matching findings" : "incl. those without findings";
-        exportInfo.textContent = `${what} ${scope}${query ? `, for the search "${search.value.trim()}"` : ""}`;
+        exportInfo.textContent = `${what} ${scope}${adminOnly.checked ? ", admin hosts only" : ""}${query ? `, for the search "${search.value.trim()}"` : ""}`;
       }
       function openExport() {
         const r = exportBtn.getBoundingClientRect(); // fixed position: the window clips overflow
@@ -3493,6 +3618,8 @@ $css = @"
   .hdr-menu .tb-menu-panel button:hover,
   .hdr-menu .tb-menu-panel button:active { background: var(--fb-hover); transform: none; }
   .hdr-menu .tb-menu-panel button:disabled { background: none; opacity: 0.45; cursor: default; }
+  .hdr-menu .tb-menu-panel button.hdr-danger:hover { color: #ff6b6b; } /* Reset marks */
+  html[data-theme="light"] .hdr-menu .tb-menu-panel button.hdr-danger:hover { color: #c62828; }
 
   /* Severity mini-colors in header */
   .hdr-sub .sev.black { color: #fff; }
@@ -3839,10 +3966,8 @@ $css = @"
   .tb-export-panel { min-width: 270px; }
   .tb-export-formats { align-self: flex-start; margin: 4px 10px 2px; }
 
-  /* Unescape is an on/off toggle; Reset marks is kept quiet until hovered */
+  /* Unescape is an on/off toggle */
   .tb #toggle-readable[aria-pressed="true"] { border-color: var(--fb-accent-strong); background: var(--fb-accent); color: #fff; }
-  .tb .tb-danger { background: none; color: var(--fb-dim); }
-  .tb .tb-danger:hover { background: none; color: #ff6b6b; border-color: rgba(255, 107, 107, 0.6); }
 
   /* "Reset sort": a small link, only shown while the order is not the default */
   .tb button[hidden] { display: none; }
@@ -4385,7 +4510,7 @@ $css = @"
   }
   .hosts-table td { padding: 5px 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .hosts-table .h-num { text-align: right; }
-  .hosts-table th.h-act-head { text-align: right; cursor: default; } /* above Show only / Hide */
+  .hosts-table th.h-act-head { cursor: default; } /* Actions: not sortable */
   .hosts-table .h-arrow { margin-left: 3px; font-size: 10px; color: var(--fb-accent); }
   html[data-theme="light"] .hosts-table .h-arrow { color: #fff; }
   .hosts-table td.h-name { white-space: normal; overflow-wrap: anywhere; }
@@ -4401,8 +4526,9 @@ $css = @"
   .hosts-table td.h-more { padding: 8px; text-align: center; white-space: normal; } /* "... and N more hosts" */
   .hosts-table .h-caret { width: 20px; margin: 0 6px 0 0; padding: 0; border: none; background: none; color: var(--fb-dim); font-size: 12px; }
   .hosts-table .h-caret:hover { background: none; color: inherit; }
-  .hosts-table td.h-act { text-align: right; } /* Hide stays in place when there is no Show only */
+  .hosts-table .h-ghost { visibility: hidden; } /* placeholder: Hide stays in place without Show only */
   .hosts-table .h-only,
+  .hosts-table .h-ghost,
   .hosts-table .h-hide {
     margin: 0;
     padding: 2px 8px;
@@ -4427,6 +4553,28 @@ $css = @"
     font-size: 10.5px;
     white-space: nowrap;
   }
+  /* Admin access (readable C$ / ADMIN$) and domain controllers */
+  .hosts-table .h-badge {
+    margin-left: 6px;
+    padding: 0 5px;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+  }
+  .hosts-table .h-badge-admin { border-color: rgba(255, 152, 0, 0.6); background: rgba(255, 152, 0, 0.16); color: #ffb74d; }
+  .hosts-table .h-badge-dcadmin { border-color: #d32f2f; background: #d32f2f; color: #fff; }
+  .hosts-table .h-badge-dc,
+  .hosts-table .h-badge-role { border-color: var(--fb-line); color: var(--fb-dim); } /* DC without admin, server roles */
+  .hosts-table .h-badge-role { margin-left: 4px; }
+  .hosts-table .h-badge-share { border-color: rgba(255, 152, 0, 0.45); color: #ffb74d; font-weight: 600; }
+  html[data-theme="light"] .hosts-table .h-badge-admin,
+  html[data-theme="light"] .hosts-table .h-badge-share { color: #a85a00; }
+  .hosts-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; cursor: pointer; }
+  .hosts-check input { margin: 0; }
+  .hosts-check:has(input:disabled) { opacity: 0.5; cursor: default; }
 
   /* Search highlights */
   mark.hit {
@@ -4538,12 +4686,14 @@ $titleAndTable = @"
     <button id="show-hosts" type="button" title="Hosts with their shares, findings and review progress">Hosts</button>
     <button id="show-input-info" type="button">Job Info</button>
     <div class="tb-menu hdr-menu">
-      <button id="progress-menu" type="button" class="tb-menu-btn" aria-haspopup="true" aria-expanded="false" title="Back up, move or restore your flags and reviewed marks">Progress<span class="tb-caret">&#9662;</span></button>
+      <button id="progress-menu" type="button" class="tb-menu-btn" aria-haspopup="true" aria-expanded="false" title="Back up, move, restore or reset your flags and reviewed marks">Progress<span class="tb-caret">&#9662;</span></button>
       <div class="tb-menu-panel" hidden>
         <div class="tb-menu-note">Your &#9733; and &#10003; marks are saved in this browser only (localStorage). Export them as a file to keep a backup or to continue on another computer.</div>
         <div class="tb-menu-sep"></div>
         <button id="export-progress" type="button" title="Download flags and reviewed marks for every finding in this report, including hidden rows">Export progress (download JSON)</button>
         <button id="import-progress" type="button" title="Restore marks from a progress file for this Snaffler input; replaces marks for covered findings">Import progress from file&#8230;</button>
+        <div class="tb-menu-sep"></div>
+        <button id="reset-progress" type="button" class="hdr-danger" title="Delete all flags and reviewed marks of this report (asks first)">Reset marks&#8230;</button>
       </div>
     </div>
     <input id="progress-file" type="file" accept=".json,application/json" aria-label="Progress JSON file" hidden>
@@ -4614,7 +4764,6 @@ $titleAndTable = @"
       <button type="button" data-table-export="download">Download file</button>
     </div>
   </div>
-  <button id="reset-progress" type="button" class="tb-danger" title="Delete all flags and reviewed marks of this report">Reset marks&#8230;</button>
 </div>
 
 
@@ -4748,6 +4897,8 @@ $inputInfo = @"
             <span class="ji-s-green">Green <span id="ji-count-green">$greenscount</span></span>
           </dd>
           <dt>Shares</dt><dd>$jiShares</dd>
+          <dt>Admin access</dt><dd><span id="ji-admin">-</span> <span class="ji-sub">hosts with a readable C`$ or ADMIN`$ (marked in the Hosts window)</span></dd>
+          <dt>Server roles</dt><dd><span id="ji-roles">-</span> <span class="ji-sub">from well-known share names</span></dd>
           <dt>Generated</dt><dd>$(ConvertTo-HtmlText (Format-TimePrettyUtc $baseInfo.Report_GeneratedUtc)) <span class="ji-sub">(parser $(ConvertTo-HtmlText $jiParser))</span></dd>
         </dl>
       </section>
@@ -4771,6 +4922,7 @@ $hostsModal = @'
     <div class="modal-body">
       <div class="hosts-tools">
         <input id="hosts-search" type="text" placeholder="Filter hosts or shares&#8230; (e.g. fs01)" autocomplete="off" spellcheck="false">
+        <label class="hosts-check"><input type="checkbox" id="hosts-admin"> Admin hosts only</label>
         <button id="hosts-expand" type="button" title="Show or hide the shares of every listed host">Expand all</button>
         <span class="hosts-grow"></span>
         <div class="hosts-export" id="hosts-export">
@@ -4780,7 +4932,7 @@ $hostsModal = @'
               <legend>Content</legend>
               <label><input type="radio" name="hx-content" value="hosts"> <b>Hosts</b> <span class="fb-hint">Host names</span></label>
               <label><input type="radio" name="hx-content" value="shares"> <b>Shares</b> <span class="fb-hint">UNC paths (\\host\share)</span></label>
-              <label><input type="radio" name="hx-content" value="hostCounts" checked> <b>Hosts + counts</b> <span class="fb-hint">One row per host: shares, findings per severity, reviewed / flagged, newest file</span></label>
+              <label><input type="radio" name="hx-content" value="hostCounts" checked> <b>Hosts + counts</b> <span class="fb-hint">One row per host: shares, findings per severity, reviewed / flagged</span></label>
               <label><input type="radio" name="hx-content" value="shareCounts"> <b>Hosts + shares + counts</b> <span class="fb-hint">One row per share with its host (JSON: hosts with their shares nested)</span></label>
             </fieldset>
             <fieldset class="hx-group">
@@ -4868,7 +5020,7 @@ $asciiBanner = @"
 
 "@
 
-if ($help) {
+if ($Help) {
 	get-help $MyInvocation.MyCommand.Definition -full
 	return
 }
@@ -4884,17 +5036,17 @@ Write-Host $asciiBanner -ForegroundColor Cyan
 $parserStart = [DateTimeOffset]::UtcNow
 
 # Resolve the input path once; every input lookup uses the literal path.
-$inPath = if ([System.IO.Path]::IsPathRooted($in)) { $in } else { Join-Path -Path $PWD.Path -ChildPath $in }
+$inPath = if ([System.IO.Path]::IsPathRooted($InputPath)) { $InputPath } else { Join-Path -Path $PWD.Path -ChildPath $InputPath }
 $inPath = [System.IO.Path]::GetFullPath($inPath)
 
-if ($snaffel) {
+if ($RunSnaffler) {
 	Write-Host '[Snaffler] Running Snaffler ...'
 	.\Snaffler.exe -o snafflerout.txt -s -y
 	if ($LASTEXITCODE -ne 0) { throw "Snaffler failed with exit code $LASTEXITCODE." }
 }
 
 # Check if gridviewfile should be loaded
-if ($gridviewload) {
+if ($LoadGridView) {
 	gridview load
 	Write-Host ''
 	Write-Host 'Completed successfully.' -ForegroundColor Green
@@ -5076,19 +5228,19 @@ $shares = $sharesSet |
 $shareCount = $sharesSet.Count
 Complete-CliStage
 
-$sortLabel = switch ($sort) {
+$sortLabel = switch ($SortBy) {
     'modified' { 'modified date' }
     'unc'      { 'UNC path' }
-    default    { $sort }
+    default    { $SortBy }
 }
 Start-CliStage '2/3' "Sorting by severity, then $sortLabel"
 
-# Findings of one severity, sorted by the -sort column (descending only for modified).
+# Findings of one severity, sorted by the -SortBy column (descending only for modified).
 # Filtering with foreach and sorting each group by property name is much faster than one
 # Sort-Object with script blocks over all findings followed by Group-Object.
 function Select-SeverityGroup([object[]]$findings, [string]$severity) {
     @(foreach ($f in $findings) { if ($f.severity -eq $severity) { $f } }) |
-        Sort-Object -Property $sort -Descending:($sort -eq 'modified')
+        Sort-Object -Property $SortBy -Descending:($SortBy -eq 'modified')
 }
 
 # Severity groups (always arrays, even if empty)
@@ -5102,10 +5254,10 @@ $others = @()
 if ($files.Count -gt ($blacks.Count + $reds.Count + $yellows.Count + $greens.Count)) {
     $knownSeverities = 'Black', 'Red', 'Yellow', 'Green'
     $others = @(@(foreach ($f in $files) { if ($f.severity -notin $knownSeverities) { $f } }) |
-        Sort-Object -Property $sort -Descending:($sort -eq 'modified'))
+        Sort-Object -Property $SortBy -Descending:($SortBy -eq 'modified'))
 }
 
-# Full list: Black -> Red -> Yellow -> Green, each sorted by the -sort column
+# Full list: Black -> Red -> Yellow -> Green, each sorted by the -SortBy column
 $fulloutput = $others + $blacks + $reds + $yellows + $greens
 
 # Counts
@@ -5119,14 +5271,14 @@ $greenscount  = $greens.Count
 $filesum = $blackscount + $redscount + $yellowscount + $greenscount
 Complete-CliStage
 
-$formats = @(switch ($outformat) {
+$formats = @(switch ($OutputFormat) {
     'all'     { 'TXT'; 'CSV'; 'JSON'; 'HTML' }
     'default' { 'TXT'; 'CSV'; 'HTML' }
-    default   { $outformat.ToUpperInvariant() }
+    default   { $OutputFormat.ToUpperInvariant() }
 })
 $exportDescription = 'Writing ' + ($formats -join ', ')
 if ($shareCount -gt 0) { $exportDescription += ' and share list' }
-if ($split) { $exportDescription += ' (including severity splits)' }
+if ($SplitBySeverity) { $exportDescription += ' (including severity splits)' }
 Start-CliStage '3/3' $exportDescription
 
 if ($shareCount -gt 0) {
@@ -5143,7 +5295,7 @@ $baseInfo | Add-Member -NotePropertyName Report_GeneratedUtc -NotePropertyValue 
 $baseInfo | Add-Member -NotePropertyName Parser_Duration -NotePropertyValue ($reportGeneratedUtc - $parserStart) -Force
 
 $groups = @([pscustomobject]@{ Name = 'full'; Findings = $fulloutput })
-if ($split) {
+if ($SplitBySeverity) {
     $groups += @(
         [pscustomobject]@{ Name = 'blacks'; Findings = $blacks }
         [pscustomobject]@{ Name = 'reds'; Findings = $reds }
@@ -5161,7 +5313,7 @@ foreach ($group in $groups) {
         }
     }
 }
-if ($gridview) {
+if ($ShowGridView) {
     $fulloutput | Export-Csv -LiteralPath "$($outputname)_loot_gridview.csv" -Encoding UTF8 @csvTypeParam
     Add-ReportFile "$($outputname)_loot_gridview.csv" 'GridView'
 }
@@ -5173,7 +5325,7 @@ if ($shareCount -eq 0) {
 }
 Write-ReportFiles
 
-if ($pte) {
+if ($ExportBookmarks) {
     if ($shareCount -gt 0) {
         Write-Host ''
         Start-CliStage 'Explorer++' ("Exporting {0:N0} shares as bookmarks" -f $shareCount)
@@ -5183,7 +5335,7 @@ if ($pte) {
         Write-Host '[!] Explorer++ bookmark export skipped: no shares available.' -ForegroundColor Yellow
     }
 }
-if ($gridview) { gridview start }
+if ($ShowGridView) { gridview start }
 
 Write-Host ''
 Write-Host 'Completed successfully.' -ForegroundColor Green
