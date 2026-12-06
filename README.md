@@ -64,7 +64,7 @@ With no arguments, the parser reads `snafflerout.txt`. Reports are written to th
 | `-GridViewPath` | `-gridin` | CSV for `-LoadGridView`; defaults to `<input base name>_loot_gridview.csv` in the current directory |
 | `-ExplorerPath` | `-explorerpp` | Explorer++ executable; defaults to `.\Explorer++.exe` in the current directory |
 | `-ExportBookmarks` | `-pte` | Replace Explorer++ Bookmarks Toolbar bookmarks with discovered shares |
-| `-RunSnaffler` | `-snaffel` | Run `.\Snaffler.exe -o snafflerout.txt -s -y`, then parse `-InputPath` |
+| `-RunSnaffler` | `-snaffel` | Run `.\Snaffler.exe -s -y`, writing to `-InputPath`, then parse that log |
 | `-Help` | — | Show full script help |
 
 Use `.\snafflerParser.ps1 -Help` or `Get-Help .\snafflerParser.ps1 -Full` for parameter details and examples. `-Verbose` shows additional processing details.
@@ -82,10 +82,11 @@ Use `-SplitBySeverity` to write additional reports for each nonempty finding sev
 
 ## Run Snaffler and Parse
 
-`-RunSnaffler` runs `.\Snaffler.exe -o snafflerout.txt -s -y` in the current working directory, then parses `-InputPath`. Leave `-InputPath` at its default to parse the newly generated `snafflerout.txt`; specifying another input still parses that other file.
+`-RunSnaffler` runs `.\Snaffler.exe -s -y`, using the resolved `-InputPath` as its `-o` output path, then parses that same log. The default is `snafflerout.txt` in the current working directory. Use `-InputPath` to choose a different filename or location.
 
 ```powershell
 .\snafflerParser.ps1 -RunSnaffler
+.\snafflerParser.ps1 -RunSnaffler -InputPath "logs\custom scan.tsv"
 ```
 
 ## HTML Report
@@ -216,6 +217,7 @@ Why this is useful:
 
 #### Fixed
 
+- `-RunSnaffler` now writes to the selected `-InputPath` and parses that same log, instead of always writing to `snafflerout.txt`.
 - Incorrect severity counts when a severity has no findings, and restoration of cleared review marks. Reports now warn when browser storage is unavailable.
 - Non-ASCII characters in exported files, and handling of special characters in HTML report data and UNC links.
 - Loading saved GridView CSVs now uses the correct default filename and checks the selected CSV. Fixed custom Explorer++ executable paths.

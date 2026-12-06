@@ -50,8 +50,8 @@
 	Creates or updates config.xml beside ExplorerPath for portable mode.
 	Legacy alias: -pte.
 	.Parameter RunSnaffler
-	Run .\Snaffler.exe -o snafflerout.txt -s -y, then parse InputPath.
-	Uses the current working directory. Leave InputPath at its default to parse the newly generated log.
+	Run .\Snaffler.exe -o <resolved InputPath> -s -y, then parse the generated log.
+	Defaults to snafflerout.txt in the current working directory. Use InputPath to choose another log path.
 	Legacy alias: -snaffel.
 	.Parameter Help
 	Show full script help without parsing or exporting.
@@ -5041,7 +5041,7 @@ $inPath = [System.IO.Path]::GetFullPath($inPath)
 
 if ($RunSnaffler) {
 	Write-Host '[Snaffler] Running Snaffler ...'
-	.\Snaffler.exe -o snafflerout.txt -s -y
+	.\Snaffler.exe -o $inPath -s -y
 	if ($LASTEXITCODE -ne 0) { throw "Snaffler failed with exit code $LASTEXITCODE." }
 }
 
